@@ -291,3 +291,60 @@ test('执行：如果被截断的我方回复进入执行阶段，回声守卫�
   assert.equal(ds.incomingQueueMap().size, 0, '正常出队消费')
 })
 
+test('收集：我方主动发送的视频/卡片（incomingIdentity.role === me）直接更新基线，绝不入队回复', async () => {
+  const { ds } = makeService()
+  const ctx = ctxOf([])
+  // 建立初次基线
+  await ds.collectIncoming([makeContact('小明', '在吗')], ctx)
+  assert.equal(ds.incomingQueueMap().size, 0)
+
+  // 模拟我方发送了视频，列表预览变为 [视频]
+  ds.captureLatestIncomingMessageIdentity = async () => ({
+    role: 'me',
+    fingerprint: 'video_sent_by_me_123',
+    text: '',
+  })
+  await ds.collectIncoming([makeContact('小明', '[视频]')], ctx)
+  assert.equal(ds.incomingQueueMap().size, 0, '自己发送的视频绝对不入队')
+  assert.ok(ds.lastSeen.get('小明'), '基线正常更新')
+})
+
+test('执行：处理已入队但我方发送的媒体时，连续暂缓熔断后直接消费闭环，绝不反转为对方发出的新消息并回复', async () => {
+  let calls = 0
+  const { ds } = makeService({
+    transport: async () => { calls += 1; return { choices: [{ message: { content: '不该回复' } }] } },
+  })
+  ds.lastSent.set('小明', '我之前发过的一段文字')
+  ds.isLastMessageFromMe = async () => true
+
+  // 队列中有一条媒体消息（preview 为 [视频]）
+  ds.enqueueIncoming({
+    name: '小明',
+    key: 'k_my_video',
+    preview: '[视频]',
+    enqueuedAt: 1,
+    incomingIdentity: null,
+  })
+
+  // 模拟连续暂缓：前两次返回 deferred，第三次触发熔断
+  // 第 1 次
+  await ds.drainIncomingQueue(ctxOf([makeContact('小明', '[视频]')]))
+  assert.equal(calls, 0, '第 1 次暂缓不调 AI')
+  assert.equal(ds.incomingQueueMap().size, 1, '第 1 次仍保留队列')
+
+  // 第 2 次
+  ds.incomingQueueMap().get('小明').deferUntil = 0
+  await ds.drainIncomingQueue(ctxOf([makeContact('小明', '[视频]')]))
+  assert.equal(calls, 0, '第 2 次暂缓不调 AI')
+  assert.equal(ds.incomingQueueMap().size, 1, '第 2 次仍保留队列')
+
+  // 第 3 次（触发熔断）：必须出清消费，严禁向自己回复！
+  ds.incomingQueueMap().get('小明').deferUntil = 0
+  await ds.drainIncomingQueue(ctxOf([makeContact('小明', '[视频]')]))
+  assert.equal(calls, 0, '熔断时坚决不调 AI 回复自己！')
+  assert.equal(ds.sent.length, 0, '不发送消息')
+  assert.equal(ds.incomingQueueMap().size, 0, '队列已正常闭环消费出队')
+  assert.equal(ds.lastSeen.get('小明'), 'k_my_video', 'lastSeen 正确推进')
+})
+
+

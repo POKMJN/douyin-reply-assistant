@@ -1,0 +1,190 @@
+function contactListItems() {
+  const contacts = (S.data.contacts || []).filter((c) => !S.contactSearch || String(c.name || '').includes(S.contactSearch))
+  if (!contacts.length) return '<div class="empty">暂无联系人<br/><span class="muted">打开登录窗口并进入私信页后，点击"同步联系人"</span></div>'
+  const cooldowns = S.data.proactiveCooldowns || {}
+  return contacts.map((contact) => {
+    const active = contact.name === S.selected ? ' active' : ''
+    const disabled = (S.data.automation.aiDisabledContacts || []).includes(contact.name)
+    const mem = getContactMemorySync(contact)
+    const tripped = Boolean(mem?.emotionBreaker?.active || contact.profile?.handoff)
+    const tier = TIER_LABELS[mem?.relationship_tier || 'stranger'] || '路人'
+    const cd = HookHelpers.isContactInProactiveCooldown(cooldowns, contact.name, Date.now())
+    const unread = contact.unread ? '<span class="ci-unread">未读</span>' : ''
+    return `<button class="contact-item${active}" data-act="select-contact" data-args='${esc(JSON.stringify({ name: contact.name }))}'>
+      <span class="ci-top">
+        <span class="ci-name">${esc(contact.name)}</span>
+        <span class="ci-tags">
+          ${tripped ? '<span class="pill is-tripped" style="padding:0 5px;font-size:10px">熔断</span>' : ''}
+          ${disabled && !tripped ? '<span class="pill is-locked" style="padding:0 5px;font-size:10px">AI关</span>' : ''}
+          ${cd.active ? '<span class="pill" style="padding:0 5px;font-size:10px" title="搭话 7 天冷却中">❄</span>' : ''}
+          <span class="pill" style="padding:0 5px;font-size:10px">${esc(tier)}</span>
+          ${unread}
+        </span>
+      </span>
+      <span class="ci-preview">${esc(contact.preview || '')}</span>
+    </button>`
+  }).join('')
+}
+
+function chatHeaderStatusHtml(contact) {
+  if (!contact) return '<span class="muted">未选择联系人</span>'
+  const mem = getContactMemorySync(contact)
+  const tier = TIER_LABELS[mem?.relationship_tier || 'stranger'] || '路人'
+  const emo = EMOTION_LABELS[mem?.emotion?.state || 'neutral'] || '平静'
+  const tripped = Boolean(mem?.emotionBreaker?.active || contact.profile?.handoff)
+  const aiOff = (S.data.automation.aiDisabledContacts || []).includes(contact.name)
+  const blacked = (S.data.automation.blacklist || []).includes(contact.name)
+  const modeCap = ModeResolver.deriveModeCapsule({
+    budgetLevel: computeBudgetSnapshot(S.data).budgetLevel,
+    contactOverride: contact?.profile?.modeOverride || '',
+    contactTier: mem?.relationship_tier || '',
+    globalDefault: S.data.settings?.defaultReplyMode || 'economy',
+  })
+  const bp = getResponsiveBreakpoint()
+  const isOverlay = bp.drawerMode === 'overlay'
+  const drawerOpen = isOverlay ? S.overlayDrawerOpen : S.drawerOpen
+  const drawerBtnText = isOverlay ? (drawerOpen ? '收起记忆' : '记忆') : (drawerOpen ? '隐藏记忆' : '记忆抽屉')
+  return `
+    <div class="row" style="justify-content:space-between">
+      <div class="row" style="gap:6px">
+        <strong style="font-size:15px">${esc(contact.name)}</strong>
+        <span class="pill">${esc(tier)}</span>
+        <span class="pill">${esc(emo)}</span>
+        <span class="pill ${modeCap.toneClass}">${esc(modeCap.text)}</span>
+        ${tripped ? '<span class="pill is-tripped">▲ 熔断中</span>' : ''}
+      </div>
+      <div class="row" style="gap:5px">
+        <button class="btn small ${aiOff ? '' : 'primary'}" data-act="toggle-contact-ai" data-args='${esc(JSON.stringify({ name: contact.name }))}'>${aiOff ? '允许AI' : '禁AI'}</button>
+        <button class="btn small ${blacked ? 'danger' : ''}" data-act="toggle-contact-black" data-args='${esc(JSON.stringify({ name: contact.name }))}'>${blacked ? '移出黑名单' : '拉黑'}</button>
+        <button class="btn small" data-act="toggle-profile-edit">${S.profileEditing ? '收起资料' : '资料设置'}</button>
+        <button class="btn small" data-act="toggle-drawer">${drawerBtnText}</button>
+      </div>
+    </div>`
+}
+
+function chatStreamHtml(contact) {
+  if (!contact) return ''
+  const msgs = (contact.learning?.messages || []).slice(-12)
+  const mem = getContactMemorySync(contact)
+  const defaultModeLabel = ModeResolver.resolveEffectiveMode({
+    budgetLevel: computeBudgetSnapshot(S.data).budgetLevel,
+    contactOverride: contact?.profile?.modeOverride || '',
+    contactTier: mem?.relationship_tier || '',
+    globalDefault: S.data.settings?.defaultReplyMode || 'economy',
+  }).mode === 'full' ? '全面' : '经济'
+  if (!msgs.length) return '<div class="chat-stream"><div class="muted" style="text-align:center;padding:12px">暂无学习到的历史消息，可点击右侧或上方手动发送</div></div>'
+  return `<div class="chat-stream">
+    ${msgs.map((m) => {
+      const isMe = m.role === 'me'
+      const modeText = m.effectiveMode === 'full' ? '全面' : m.effectiveMode === 'economy' ? '经济' : defaultModeLabel
+      const tierText = m.mediaTier ? ` · ${esc(m.mediaTier)}` : ''
+      const sourceText = m.modeSource === 'contact' ? ' · 联系人' : (m.modeSource === 'budget' ? ' · 预算强制' : '')
+      const trace = isMe ? `${m.model ? esc(m.model) : '我方'} · ${esc(modeText)}${tierText}${sourceText}` : ''
+      return `<div class="msg-bubble ${isMe ? 'out' : 'in'}">
+        <div>${esc(m.text || '')}</div>
+        ${(m.at || trace) ? `<div class="msg-meta tnum">${trace ? `${trace} · ` : ''}${fmtShortTime(m.at)}</div>` : ''}
+      </div>`
+    }).join('')}
+  </div>`
+}
+
+function contactProfilePanelHtml(contact) {
+  if (!contact || !S.profileEditing) return ''
+  const profile = contact.profile || {}
+  return `
+    <div class="panel">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px">
+        <strong style="font-size:13px">联系人资料 · ${esc(contact.name)}</strong>
+        <div class="row" style="gap:5px">
+          <button class="btn small" data-act="learn-contact" data-args='${esc(JSON.stringify({ name: contact.name }))}'>学习聊天记录</button>
+          <button class="btn small danger" data-act="clear-learning" data-args='${esc(JSON.stringify({ name: contact.name }))}'>清除学习数据</button>
+        </div>
+      </div>
+      <div class="grid2">
+        <div class="field"><label>关系</label><input data-cf="relationship" value="${esc(profile.relationship || '')}" placeholder="如：大学同学" /></div>
+        <div class="field"><label>平时称呼</label><input data-cf="call" value="${esc(profile.call || '')}" placeholder="如：老王" /></div>
+        <div class="field"><label>性格与喜好</label><input data-cf="personality" value="${esc(profile.personality || '')}" placeholder="帮 AI 了解对方" /></div>
+        <div class="field"><label>语气风格</label><input data-cf="tone" value="${esc(profile.tone || '')}" placeholder="留空自动跟随语境" /></div>
+        <div class="field"><label>不能碰的话题</label><input data-cf="boundary" value="${esc(profile.boundary || '')}" /></div>
+        <div class="field"><label>回复间隔</label><select data-cf="frequency">
+          ${[['instant', '立即'], ['30s', '30 秒'], ['60s', '1 分钟'], ['300s', '5 分钟'], ['3600s', '1 小时']].map(([v, t]) => `<option value="${v}" ${(profile.frequency || 'instant') === v ? 'selected' : ''}>${t}</option>`).join('')}
+        </select></div>
+        <div class="field" style="grid-column:1/-1"><label>备注（回复时的额外注意事项）</label><input data-cf="notes" value="${esc(profile.notes || '')}" /></div>
+        <div class="field" style="grid-column:1/-1"><label>本人说话样例（每行一条，优先级最高）</label><textarea data-cf="examples">${esc((profile.examples || []).join('\n'))}</textarea></div>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button class="btn primary small" data-act="save-profile">保存资料</button>
+      </div>
+    </div>`
+}
+
+function chatComposerStatusHtml(contact) {
+  if (!contact) return ''
+  const snap = computeGlobalStateSnapshot(S.data)
+  const mem = getContactMemorySync(contact)
+  const tripped = Boolean(mem?.emotionBreaker?.active || contact.profile?.handoff)
+  const blocked = mem?.relationship_tier === 'blocked' || (S.data.automation.blacklist || []).includes(contact.name)
+  const aiOff = (S.data.automation.aiDisabledContacts || []).includes(contact.name)
+  const noProvider = !(S.data.providers || []).length
+  if (snap.stateSet.global_safety_breaker) {
+    return `<div class="composer-alert is-tripped">■ ${esc(snap.primaryStatus.banner)}</div>`
+  }
+  if (tripped) {
+    return `<div class="composer-alert is-tripped">▲ 联系人处于情绪熔断中，已禁用 AI 拟回复与自动发送（请在右侧记忆抽屉解除熔断）</div>`
+  }
+  if (blocked) {
+    return `<div class="composer-alert is-budget-halt">■ 联系人已被拉黑/blocked，禁发自动回复</div>`
+  }
+  if (snap.stateSet.cost_budget_100) {
+    return `<div class="composer-alert is-budget-halt">■ 今日钱闸已达 100% 触顶，新图文/视频停视觉并降格 M4-TextOnly，自动发送受限</div>`
+  }
+  if (snap.stateSet.quota_passive_capped) {
+    return `<div class="composer-alert is-budget-halt">■ 今日被动回复已达上限，已停自动外发仅留草稿</div>`
+  }
+  if (aiOff) {
+    return `<div class="composer-alert is-locked">AI 自动回复已对该联系人关闭</div>`
+  }
+  if (noProvider) {
+    return `<div class="muted warn" style="margin-bottom:6px">尚未配置 AI 模型，可在「设置 → 模型」中添加接口</div>`
+  }
+  return ''
+}
+
+function chatView() {
+  const snap = computeGlobalStateSnapshot(S.data)
+  const contact = (S.data.contacts || []).find((c) => c.name === S.selected)
+  const mem = getContactMemorySync(contact)
+  const tripped = Boolean(mem?.emotionBreaker?.active || contact?.profile?.handoff)
+  const blocked = Boolean(mem?.relationship_tier === 'blocked' || (contact && (S.data.automation.blacklist || []).includes(contact.name)))
+  const globalPaused = Boolean(snap.stateSet.global_safety_breaker)
+  const draftDisabled = !contact || tripped || blocked || globalPaused || !(S.data.providers || []).length
+  const sendDisabled = !contact || blocked || globalPaused
+  const manualVal = S.selected && Object.prototype.hasOwnProperty.call(S.manualDrafts, S.selected)
+    ? S.manualDrafts[S.selected]
+    : ''
+
+  return `<div class="chat-split">
+    <div class="contact-list">
+      <div style="padding:8px 10px;border-bottom:1px solid var(--border)">
+        <div class="field"><input id="contact-search" placeholder="搜索联系人" value="${esc(S.contactSearch)}" /></div>
+      </div>
+      <div class="list-scroll" id="contact-list-scroll">${contactListItems()}</div>
+    </div>
+    <div class="chat-center">
+      ${contact ? `
+        <div class="panel" id="chat-header-status" style="margin-bottom:0">${chatHeaderStatusHtml(contact)}</div>
+        ${chatStreamHtml(contact)}
+        ${contactProfilePanelHtml(contact)}
+        <div class="panel" style="margin-bottom:0">
+          <div id="chat-composer-status">${chatComposerStatusHtml(contact)}</div>
+          <div class="field"><textarea id="manual-text" placeholder="输入要发送的内容（切换或刷新不丢草稿）">${esc(manualVal)}</textarea></div>
+          <div class="row" style="margin-top:8px">
+            <button class="btn primary" id="chat-send-btn" data-act="manual-send" ${sendDisabled ? 'disabled' : ''}>发送</button>
+            <button class="btn" id="chat-ai-draft-btn" data-act="ai-draft" ${draftDisabled ? 'disabled' : ''}>AI 拟回复</button>
+            <span class="muted" id="manual-hint">${contact.preview ? `对方最近：${esc(String(contact.preview).slice(0, 36))}` : ''}</span>
+          </div>
+        </div>` : '<div class="panel"><div class="empty">从左侧选择一个联系人</div></div>'}
+    </div>
+    ${contact ? memoryDrawerHtml(contact) : ''}
+  </div>`
+}

@@ -1,0 +1,47 @@
+{
+  "version": "2026-12-01",
+  "currency": "USD",
+  "pricingSource": "gemini_cli_value_tier_20261201",
+  "roles": {
+    "analysis": "gemini-3.8-flash",
+    "replyPrimary": "gemini-4-hydrogen",
+    "replyBackup": "gemini-3.8-flash",
+    "escalation": "gemini-4-hydrogen"
+  },
+  "allowedModels": [
+    "gemini-3.8-flash",
+    "gemini-4-hydrogen"
+  ],
+  "models": {
+    "gemini-3.8-flash": {
+      "inputUsdPer1M": 0.30,
+      "outputUsdPer1M": 1.50,
+      "supportsVision": true,
+      "supportsNativeVideo": true,
+      "maxOutputTokens": 8192
+    },
+    "gemini-4-hydrogen": {
+      "inputUsdPer1M": 0.60,
+      "outputUsdPer1M": 3.00,
+      "supportsVision": true,
+      "supportsNativeVideo": false,
+      "escalationMaxOutputTokens": 8192,
+      "minEscalationOutputTokens": 4096
+    }
+  },
+  "retiredModels": {
+    "meta/llama-3.2-11b-vision-instruct": {
+      "retired": true,
+      "reason": "410 Gone (2026-12-01 retired from all vision/image/video paths)",
+      "pattern": "llama"
+    }
+  },
+  "budget": {
+    "monthlyBudgetUsd": 5.0,
+    "dailyWorkingCapUsd": 0.20,
+    "dailyWorkingCapFormula": "min(shadowSecondHighest * 1.15, (monthlyBudgetUsd / 30) * 1.2)",
+    "shadowHardCapUsd": 15.0,
+    "warnThresholdPct": 80,
+    "haltThresholdPct": 100
+  }
+}

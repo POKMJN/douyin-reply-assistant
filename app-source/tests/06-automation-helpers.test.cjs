@@ -6,7 +6,7 @@ const {
   computePollDelay, humanReplyDelay, mergeMessageHistory, dailySparkMessage,
   resolveSparkTask, mediaPreviewKind, hasReplyablePreviewText, isUnavailableMediaReply,
   shouldDeferConsumptionOnFromMe, conversationTimeMeta, normalizeCapturedMedia,
-  hasPublicMediaContext, extractConversationPreview,
+  hasPublicMediaContext, extractConversationPreview, pickLatestChatMessageRole,
 } = require('../electron/automation.cjs')
 
 test('computePollDelay：空闲越久越慢，且钳制在 5s-300s', () => {
@@ -88,3 +88,41 @@ test('extractConversationPreview：剔除时间与火花计数行', () => {
   assert.ok(preview.includes('你好呀'))
   assert.ok(!preview.includes('刚刚'))
 })
+
+test('pickLatestChatMessageRole：基于右对齐/左对齐与几何距离准确判定角色', () => {
+  // 1. 我发送的卡片（右对齐距离远小于左对齐）
+  const myVideoCandidate = {
+    withinMessageRow: true,
+    rect: { top: 100, left: 500, width: 300, height: 200 },
+    distRight: 20,
+    distLeft: 400,
+    isRightAligned: true,
+    isLeftAligned: false,
+  }
+  assert.equal(pickLatestChatMessageRole([myVideoCandidate]), 'me', '右对齐卡片应判定为 me')
+
+  // 2. 对方发送的卡片（左对齐）
+  const contactVideoCandidate = {
+    withinMessageRow: true,
+    rect: { top: 100, left: 50, width: 300, height: 200 },
+    distRight: 400,
+    distLeft: 20,
+    isRightAligned: false,
+    isLeftAligned: true,
+  }
+  assert.equal(pickLatestChatMessageRole([contactVideoCandidate]), 'contact', '左对齐卡片应判定为 contact')
+
+  // 3. 我发送的卡片内部带有创作者头像（头像虽然偏左，但消息本身明显靠右）
+  const myCardWithCreatorAvatar = {
+    withinMessageRow: true,
+    rect: { top: 150, left: 450, width: 320, height: 220 },
+    distRight: 30,
+    distLeft: 350,
+    isRightAligned: true,
+    avatarRect: { left: 460, width: 30 }, // 卡片内部创作者头像
+    avatarDistLeft: 460,
+    avatarDistRight: 100,
+  }
+  assert.equal(pickLatestChatMessageRole([myCardWithCreatorAvatar]), 'me', '我发出的卡片即便内含创作者头像也必须判定为 me')
+})
+
