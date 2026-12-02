@@ -6,8 +6,9 @@ const path = require('node:path')
 const { createHash } = require('node:crypto')
 const { spawn } = require('node:child_process')
 const { BrowserWindow, session } = require('electron')
-const { analyzeLanguageStyle, daysSinceContact, factText, fetchWeatherContext, fetchHotTopicsCached, hotTopicForSparkCached, stripAiPrefix } = require('./ai-service.cjs')
+const { analyzeLanguageStyle, daysSinceContact, factText, stripAiPrefix } = require('./ai-service.cjs')
 const { shouldAutoReply, dailyMessageKey } = require('./conversation-engine.cjs')
+const { createProactiveEngine, recordOutcome } = require('./proactive-engine.cjs')
 
 const CHAT_URL = 'https://www.douyin.com/chat?isPopup=1'
 const PARTITION = 'persist:douyin-account'
@@ -103,7 +104,17 @@ function pickLatestChatMessageRole(candidates, { editorRect, innerWidth = 0 } = 
   const last = rows[0]
   if (last.me === true) return 'me'
   if (last.them === true) return 'contact'
+  if (last.isRightAligned === true) return 'me'
+  if (last.isLeftAligned === true) return 'contact'
+  if (typeof last.distRight === 'number' && typeof last.distLeft === 'number') {
+    if (last.distRight + 30 < last.distLeft) return 'me'
+    if (last.distLeft + 30 < last.distRight) return 'contact'
+  }
   if (last.avatarRect && last.avatarRect.width > 0) {
+    if (typeof last.avatarDistRight === 'number' && typeof last.avatarDistLeft === 'number') {
+      if (last.avatarDistRight + 30 < last.avatarDistLeft) return 'me'
+      if (last.avatarDistLeft + 30 < last.avatarDistRight) return 'contact'
+    }
     return (last.avatarRect.left + (last.avatarRect.width / 2)) > divider ? 'me' : 'contact'
   }
   return last.rect.left + (last.rect.width / 2) > divider ? 'me' : 'contact'
@@ -255,6 +266,32 @@ const downloadToTemp = async (url, headers = {}) => {
   return filePath
 }
 
+const cacheIncomingVideoFile = async (url, headers = {}, { awemeId = '', cacheDir = '' } = {}) => {
+  const target = String(url || '').trim()
+  if (!/^https?:\/\//i.test(target)) return ''
+  const dir = cacheDir || path.join(os.tmpdir(), 'douyin-reply-video-cache')
+  const key = /^\d{15,22}$/.test(String(awemeId || ''))
+    ? String(awemeId)
+    : createHash('sha256').update(target).digest('hex').slice(0, 16)
+  const filePath = path.join(dir, `video-${key}${safeMediaExtension(target)}`)
+  try {
+    if (fs.existsSync(filePath) && fs.statSync(filePath).size > 1024) return filePath
+    fs.mkdirSync(dir, { recursive: true })
+    const tmpFile = `${filePath}.${process.pid}.${Date.now()}.part`
+    try {
+      await downloadFile(target, tmpFile, headers)
+      if (fs.existsSync(tmpFile) && fs.statSync(tmpFile).size > 0) {
+        fs.renameSync(tmpFile, filePath)
+        return filePath
+      }
+      try { fs.rmSync(tmpFile, { force: true }) } catch (_) {}
+    } catch (_) {
+      try { fs.rmSync(tmpFile, { force: true }) } catch (_) {}
+    }
+  } catch (_) {}
+  return ''
+}
+
 const ffmpegHeaderArgs = (headers = {}) => {
   const lines = Object.entries(headers)
     .filter(([, value]) => String(value || '').trim())
@@ -330,15 +367,41 @@ const normalizeVideoRecognitionMode = (value) => {
 const videoRecognitionOptions = (settings = {}) => {
   const mode = normalizeVideoRecognitionMode(settings.videoRecognitionMode || settings.videoRecognitionStrength)
   // 模式优化（评论收集上限收敛至 20 条，大幅提速并削减 Token 消耗）：
-  // smart    增强型文案+神评模式，精选 20 条热门神评与文案，快速精准又地道
+  // smart    正片双帧+神评模式：已登录 discovery 窗口 seek 40%/75% 截真实解码帧，配 20 条热门神评互证
   // comments 文案+高密度神评模式，精选 20 条热门神评
   // lite     极速轻量模式，精选 10 条热门神评
   const presets = {
-    smart: { mode: 'comments', maxFrames: 0, audio: false, commentLimit: 20, commentWaitMs: 2800, commentScrolls: 3, publicPageOnly: true },
+    smart: { mode: 'smart', maxFrames: 2, audio: false, commentLimit: 20, commentWaitMs: 2800, commentScrolls: 3, publicPageOnly: false },
     comments: { mode: 'comments', maxFrames: 0, audio: false, commentLimit: 20, commentWaitMs: 2800, commentScrolls: 3, publicPageOnly: true },
     lite: { mode: 'lite', maxFrames: 0, audio: false, commentLimit: 10, commentWaitMs: 2000, commentScrolls: 2, publicPageOnly: true },
   }
   return presets[mode] || presets.comments
+}
+
+const normalizeStructuredComments = (items = [], limit = 5) => {
+  const max = Math.max(0, Math.min(50, Math.floor(Number(limit) || 0)))
+  if (!Array.isArray(items) || !items.length || !max) return []
+  const out = []
+  const seen = new Set()
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue
+    const text = String(item.text || item.comment_text || item.content || '').replace(/\s+/g, ' ').trim().slice(0, 180)
+    if (text.length < 2 || seen.has(text)) continue
+    seen.add(text)
+    const rawDigg = item.diggCount ?? item.digg_count
+    const hasDigg = rawDigg !== undefined && rawDigg !== null && Number.isFinite(Number(rawDigg))
+    const authorId = String(item.authorId ?? item.secUid ?? item.sec_uid ?? item.userId ?? item.user_id ?? '').trim()
+    out.push({
+      text,
+      ...(hasDigg ? { diggCount: Math.max(0, Math.floor(Number(rawDigg))) } : {}),
+      ...(authorId ? { authorId } : {}),
+      isTop: Boolean(item.isTop ?? item.stickLabel ?? item.stick_label ?? item.isPinned ?? item.pinned),
+      isAuthor: Boolean(item.isAuthor ?? item.is_author ?? item.authorReply),
+      isAuthorDigged: Boolean(item.isAuthorDigged ?? item.is_author_digged ?? item.authorDigged ?? item.isAuthorLiked),
+    })
+    if (out.length >= max) break
+  }
+  return out
 }
 
 const normalizeCommentContext = (value = {}, limit = 5) => {
@@ -348,12 +411,17 @@ const normalizeCommentContext = (value = {}, limit = 5) => {
     .filter((item) => item.length >= 2)
     .filter((item, index, list) => list.indexOf(item) === index)
     .slice(0, Math.max(0, Math.min(50, Math.floor(Number(limit) || 0))))
+  const structuredComments = normalizeStructuredComments(source.structuredComments, limit)
+  const rawTitle = String(source.title || source.videoPageTitle || '').replace(/\s+/g, ' ').trim().slice(0, 120)
+  const rawDesc = String(source.description || source.videoPageDescription || '').replace(/\s+/g, ' ').trim().slice(0, 500)
+  const badMeta = /^(?:发表评论|写评论|输入评论|登录|扫码|打开抖音|点击查看|分享|收藏|点赞|展开|收起|回复|查看更多|全部评论|暂无评论|相关搜索|搜索|广告|举报)$/i
   return {
-    videoPageTitle: String(source.title || source.videoPageTitle || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+    videoPageTitle: badMeta.test(rawTitle) ? '' : rawTitle,
     videoPageAuthor: String(source.author || source.videoPageAuthor || '').replace(/\s+/g, ' ').trim().slice(0, 60),
-    videoPageDescription: String(source.description || source.videoPageDescription || '').replace(/\s+/g, ' ').trim().slice(0, 500),
+    videoPageDescription: badMeta.test(rawDesc) ? '' : rawDesc,
     videoSharedComment: String(source.sharedComment || source.videoSharedComment || '').replace(/\s+/g, ' ').trim().slice(0, 180),
     videoComments: comments,
+    ...(structuredComments.length ? { structuredComments } : {}),
     videoCommentSource: String(source.source || source.videoCommentSource || ''),
     videoCommentError: String(source.error || source.videoCommentError || ''),
   }
@@ -457,6 +525,7 @@ function mergePublicMediaContext(publicContext = {}, visibleText = '', limit = 5
     videoPageDescription: publicMeta.videoPageDescription || visibleMeta.videoPageDescription || '',
     videoSharedComment: sharedComment,
     videoComments: mergedComments,
+    ...(publicMeta.structuredComments?.length ? { structuredComments: publicMeta.structuredComments } : {}),
     videoCommentSource: publicMeta.videoCommentSource || visibleMeta.videoCommentSource || '',
     videoCommentError: publicMeta.videoCommentError || '',
     videoPageUrlFound: Boolean(publicContext?.videoPageUrlFound),
@@ -515,10 +584,18 @@ const resolveSparkTask = (task, value = new Date()) => {
   const message = dailySparkMessage(task, value)
   return message ? { ...task, message } : { ...task }
 }
-const normalizeHistoryMessage = (item) => ({
-  role: item?.role === 'me' ? 'me' : 'contact',
-  text: String(item?.text || '').replace(/\s+/g, ' ').trim().slice(0, 500),
-})
+const normalizeHistoryMessage = (item) => {
+  const base = {
+    role: item?.role === 'me' ? 'me' : 'contact',
+    text: String(item?.text || '').replace(/\s+/g, ' ').trim().slice(0, 500),
+  }
+  if (item?.at) base.at = item.at
+  if (item?.model) base.model = item.model
+  if (item?.effectiveMode) base.effectiveMode = item.effectiveMode
+  if (item?.modeSource) base.modeSource = item.modeSource
+  if (item?.mediaTier) base.mediaTier = item.mediaTier
+  return base
+}
 
 const MEDIA_MESSAGE_FINGERPRINT_SEPARATOR = '\u241e'
 const contactMessageKey = (contact) => String(contact?.messageKey || contact?.preview || '')
@@ -628,7 +705,7 @@ const mediaPreviewKind = (value) => {
   if (/暂不支持该消息类型/i.test(text)) return 'unsupported'
   if (isVideoPreview(text)) return 'video'
   if (/(?:\[?媒体\]?|媒体卡片|分享\s*@|来自视频|分享\s*\[?\s*评论\s*\]?|分享(?:了)?评论)/i.test(text)) return 'share'
-  if (/(?:\[?图集\]?|分享\[图集\]|相册)/i.test(text)) return 'album'
+  if (/(?:\[?(?:图集|图文)\]?|分享\[?(?:图集|图文)\]?|相册)/i.test(text)) return 'album'
   if (/(?:\[?图片\]?|照片|photo|image)/i.test(text)) return 'image'
   if (/(?:\[?动图\]?|GIF)/i.test(text)) return 'gif'
   if (/(?:\[?表情\]?|表情包|emoji)/i.test(text)) return 'sticker'
@@ -651,8 +728,8 @@ const shouldDeferConsumptionOnFromMe = (preview, myLastSentText) => {
   if (/^分享\[|^\[分享/.test(previewText)) return true
   return INCOMING_MEDIA_KINDS.includes(mediaPreviewKind(previewText))
 }
-const pureMediaPreviewPattern = /^(?:\[?\s*(?:视频|媒体|图集|图片|照片|动图|表情|GIF)\s*\]?|分享\s*@?[^\s，,。；;：:]{1,48}\s*的(?:作品|视频|评论)|分享\s*\[?\s*(?:视频|媒体|图集|图片|评论)\s*\]?|分享(?:了)?(?:视频|作品|评论|链接|商品|直播|音乐)|发来一个视频|发来了一段|视频卡片|媒体卡片|来自视频|播放|作品|[▶⏵]|\d{1,3}["秒]?|暂不支持该消息类型|\[暂不支持该消息类型\])$/i
-const mediaMarkerPattern = /(?:\[?\s*(?:视频|媒体|图集|图片|照片|动图|表情|GIF)\s*\]?|分享\s*@?[^\s，,。；;：:]{1,48}\s*的(?:作品|视频|评论)|分享\s*\[?\s*(?:视频|媒体|图集|图片|评论)\s*\]?|分享(?:了)?(?:视频|作品|评论|链接|商品|直播|音乐)|发来一个视频|发来了一段|视频卡片|媒体卡片|来自视频|播放|作品|看这个|你看看|[▶⏵]|\d{1,3}["秒]?)/ig
+const pureMediaPreviewPattern = /^(?:\[?\s*(?:视频|媒体|图集|图文|图片|照片|动图|表情|GIF)\s*\]?|分享\s*@?[^\s，,。；;：:]{1,48}\s*的(?:作品|视频|评论|图文)|分享\s*\[?\s*(?:视频|媒体|图集|图文|图片|评论)\s*\]?|分享(?:了)?(?:视频|作品|评论|链接|商品|直播|音乐|图文)|发来一个视频|发来了一段|视频卡片|媒体卡片|来自视频|播放|作品|[▶⏵]|\d{1,3}["秒]?|暂不支持该消息类型|\[暂不支持该消息类型\])$/i
+const mediaMarkerPattern = /(?:\[?\s*(?:视频|媒体|图集|图文|图片|照片|动图|表情|GIF)\s*\]?|分享\s*@?[^\s，,。；;：:]{1,48}\s*的(?:作品|视频|评论|图文)|分享\s*\[?\s*(?:视频|媒体|图集|图文|图片|评论)\s*\]?|分享(?:了)?(?:视频|作品|评论|链接|商品|直播|音乐|图文)|发来一个视频|发来了一段|视频卡片|媒体卡片|来自视频|播放|作品|看这个|你看看|[▶⏵]|\d{1,3}["秒]?)/ig
 const hasReplyablePreviewText = (value) => {
   const text = String(value || '').replace(/\s+/g, ' ').trim()
   if (!text || pureMediaPreviewPattern.test(text) || /暂不支持该消息类型/i.test(text)) return false
@@ -663,12 +740,104 @@ const hasReplyablePreviewText = (value) => {
 const unavailableMediaReplyPattern = /(?:没|未|无法|不能).{0,8}(?:加载|显示|弹出|读取|看见|看到)|(?:看|读|加载|显示).{0,4}不到|(?:没|没有).{0,6}(?:内容|东西|画面)|(?:截|发)(?:个|张)?图|截图(?:发|给|看)/i
 const isUnavailableMediaReply = (value) => unavailableMediaReplyPattern.test(String(value || '').replace(/\s+/g, ' ').trim())
 
+// ---- 正片感知：在 discovery 页面内执行（经 toString 注入页面上下文）----
+function discoveryPlayerInfo() {
+  const videos = [...document.querySelectorAll('video')]
+  let best = null
+  for (const v of videos) {
+    const r = v.getBoundingClientRect()
+    const area = Math.max(0, r.width) * Math.max(0, r.height)
+    if (!best || area > best.area) best = { v, area, r }
+  }
+  if (!best || best.area < 20000) return { hasVideo: false }
+  const r = best.r
+  const x = Math.max(0, Math.floor(r.x))
+  const y = Math.max(0, Math.floor(r.y))
+  return {
+    hasVideo: true,
+    duration: Number(best.v.duration) || 0,
+    rect: {
+      x, y,
+      width: Math.max(1, Math.min(Math.ceil(r.width), window.innerWidth - x)),
+      height: Math.max(1, Math.min(Math.ceil(r.height), window.innerHeight - y)),
+    },
+  }
+}
+
+function discoverySeekTo(ratio) {
+  return new Promise((resolve) => {
+    const videos = [...document.querySelectorAll('video')]
+    let v = null
+    let bestArea = -1
+    for (const el of videos) {
+      const r = el.getBoundingClientRect()
+      const area = Math.max(0, r.width) * Math.max(0, r.height)
+      if (area > bestArea) { bestArea = area; v = el }
+    }
+    if (!v) return resolve(false)
+    v.pause()
+    v.muted = true
+    let settled = false
+    const finish = (ok) => { if (!settled) { settled = true; resolve(ok) } }
+    const doSeek = () => {
+      const dur = Number(v.duration) || 0
+      if (!Number.isFinite(dur) || dur <= 0) return finish(false)
+      const onSeeked = () => { v.removeEventListener('seeked', onSeeked); finish(true) }
+      v.addEventListener('seeked', onSeeked)
+      setTimeout(() => { v.removeEventListener('seeked', onSeeked); finish(v.readyState >= 2) }, 1200)
+      try { v.currentTime = Math.max(0, Math.min(dur - 0.05, dur * ratio)) } catch { finish(false) }
+    }
+    if (Number.isFinite(v.duration) && v.duration > 0) doSeek()
+    else {
+      v.addEventListener('loadedmetadata', doSeek, { once: true })
+      setTimeout(() => { v.removeEventListener('loadedmetadata', doSeek); finish(false) }, 1200)
+      try { v.load() } catch {}
+    }
+  })
+}
+
+async function discoveryAlbumImages(awemeId) {
+  const targetId = String(awemeId || '')
+  const pickUrls = (images) => (Array.isArray(images) ? images : []).map((img) => {
+    const list = (img && (img.url_list || img.urlList)) || []
+    return list.find((u) => /^https?:\/\//i.test(String(u || ''))) || ''
+  }).filter(Boolean)
+  try {
+    const resp = await fetch('https://www.douyin.com/aweme/v1/web/aweme/detail/?aweme_id=' + encodeURIComponent(targetId) + '&device_platform=webapp&aid=6383', { credentials: 'include' })
+    if (resp.ok) {
+      const payload = await resp.json()
+      const detail = (payload && (payload.aweme_detail || payload.aweme)) || null
+      const urls = pickUrls(detail && detail.images)
+      if (urls.length) return { ok: true, urls }
+    }
+  } catch {}
+  // SSR 兜底：只接受 aweme_id 与目标一致的那组 images，严防拿到推荐作品的图
+  try {
+    const el = document.getElementById('RENDER_DATA')
+    if (el) {
+      const data = JSON.parse(decodeURIComponent(el.textContent || ''))
+      let matched = []
+      const walk = (value, depth) => {
+        if (!value || typeof value !== 'object' || depth > 8 || matched.length) return
+        if (String(value.aweme_id || '') === targetId && Array.isArray(value.images) && value.images.length) {
+          matched = pickUrls(value.images)
+          return
+        }
+        for (const key of Object.keys(value)) walk(value[key], depth + 1)
+      }
+      walk(data, 0)
+      if (matched.length) return { ok: true, urls: matched, ssr: true }
+    }
+  } catch {}
+  return { ok: false, urls: [] }
+}
+
 const normalizeCapturedMedia = (value, hintedKind = '') => {
   const source = value && typeof value === 'object' ? value : {}
   const frames = (Array.isArray(value) ? value : Array.isArray(source.frames) ? source.frames : [])
     .map((frame) => String(frame || '').trim())
     .filter((frame) => /^data:image\/(?:jpeg|png|webp);base64,/i.test(frame) || /^https?:\/\//i.test(frame))
-    .slice(0, 3)
+    .slice(0, 4)
   const mediaKind = String(source.mediaKind || hintedKind || (source.detectedVideo ? 'video' : frames.length ? 'media' : '') || '')
   const decodedVideoFrames = Math.max(0, Math.floor(Number(source.decodedVideoFrames || 0) || 0))
   const detectedVideo = Boolean(source.detectedVideo || mediaKind === 'video')
@@ -676,25 +845,72 @@ const normalizeCapturedMedia = (value, hintedKind = '') => {
   const confidence = String(source.confidence || (
     !frames.length ? 'none' : detectedVideo ? (videoReady ? 'high' : 'low') : mediaKind === 'share' ? 'medium' : 'medium'
   ))
-  const commentContext = normalizeCommentContext(source, source.videoComments?.length || 0)
+  const commentLimit = Math.max(
+    Array.isArray(source.videoComments) ? source.videoComments.length : 0,
+    Array.isArray(source.structuredComments) ? source.structuredComments.length : 0,
+  )
+  const commentContext = normalizeCommentContext(source, commentLimit)
+  const videoUrl = /^https?:\/\//i.test(String(source.videoUrl || '').trim()) ? String(source.videoUrl).trim() : ''
+  const shareUrl = /^https?:\/\//i.test(String(source.shareUrl || '').trim()) ? String(source.shareUrl).trim() : ''
+  const rawAwemeId = String(source.awemeId || '').trim()
+  const awemeId = rawAwemeId || (shareUrl ? (shareUrl.match(/(?:modal_id=|\/(?:video|note)\/)(\d+)/)?.[1] || shareUrl.match(/\d{15,22}/)?.[0] || '') : '')
+  const rawDuration = Number(source.durationSec ?? source.duration ?? 0)
+  const durationSec = Number.isFinite(rawDuration) && rawDuration > 0 ? Number(rawDuration.toFixed(3)) : 0
+  const images = (Array.isArray(source.images) ? source.images : [])
+    .map((img) => String(img || '').trim())
+    .filter((img) => {
+      if (!img) return false
+      if (/^data:image\/(?:jpeg|png|webp);base64,/i.test(img) || /^https?:\/\//i.test(img)) return true
+      try { return fs.existsSync(img) && fs.statSync(img).isFile() } catch (_) { return false }
+    })
+  const rawVideoPath = String(source.videoPath || '').trim()
+  let videoPath = ''
+  if (rawVideoPath) {
+    try {
+      if (fs.existsSync(rawVideoPath) && fs.statSync(rawVideoPath).isFile()) videoPath = rawVideoPath
+    } catch (_) {}
+  }
   return {
     frames,
     mediaKind,
     detectedVideo,
     videoReady,
     decodedVideoFrames,
-    videoAddressFound: Boolean(source.videoAddressFound),
-    videoPageUrlFound: Boolean(source.videoPageUrlFound),
+    videoAddressFound: Boolean(source.videoAddressFound || videoUrl),
+    videoPageUrlFound: Boolean(source.videoPageUrlFound || shareUrl),
     posterFound: Boolean(source.posterFound),
     captureSource: String(source.captureSource || ''),
+    isCover: Boolean(source.isCover),
+    frameLabels: (Array.isArray(source.frameLabels) ? source.frameLabels : []).map((item) => String(item || '').slice(0, 60)).slice(0, 4),
+    albumImageCount: Math.max(0, Math.floor(Number(source.albumImageCount || 0) || 0)),
     audioTranscript: String(source.audioTranscript || '').replace(/\s+/g, ' ').trim().slice(0, 1200),
     audioTranscriptionSource: String(source.audioTranscriptionSource || ''),
     audioTranscriptionModel: String(source.audioTranscriptionModel || ''),
     audioTranscriptionError: String(source.audioTranscriptionError || ''),
     ...commentContext,
+    ...(videoUrl ? { videoUrl } : {}),
+    ...(shareUrl ? { shareUrl } : {}),
+    ...(awemeId ? { awemeId } : {}),
+    ...(durationSec > 0 ? { durationSec } : {}),
+    ...(images.length ? { images } : {}),
+    ...(videoPath ? { videoPath } : {}),
     confidence,
     reason: String(source.reason || ''),
   }
+}
+
+const buildDraftMediaPayload = (mediaCapture) => {
+  if (!mediaCapture || typeof mediaCapture !== 'object') return undefined
+  const normalized = normalizeCapturedMedia(mediaCapture, mediaCapture.mediaKind || '')
+  const payload = { ...normalized }
+  if (payload.videoPath) {
+    try {
+      if (!fs.existsSync(payload.videoPath) || !fs.statSync(payload.videoPath).isFile()) delete payload.videoPath
+    } catch (_) {
+      delete payload.videoPath
+    }
+  }
+  return payload
 }
 
 const hasPublicMediaContext = (media = {}) => Boolean(
@@ -707,7 +923,8 @@ const hasPublicMediaContext = (media = {}) => Boolean(
 
 const shouldUseVideoFrameFallback = (recognition = {}, mediaCapture = {}) => (
   !mediaCapture.frames?.length
-  && (recognition.publicPageOnly !== true || !hasPublicMediaContext(mediaCapture))
+  // 已有公开页文案/评论就走纯文本通道；绝不回头截气泡卡片凑帧（封面与正片不符会误判）
+  && !hasPublicMediaContext(mediaCapture)
 )
 
 function extractConversationPreview(lines, explicitPreview = '', explicitStreak = '') {
@@ -862,11 +1079,13 @@ function shouldSleepChatWindow({ config = {}, settings = {}, now = new Date() } 
 }
 
 class DouyinService {
-  constructor({ storage, emit, ai, partition }) {
+  constructor({ storage, emit, ai, partition, onDailyRollover = null }) {
     this.storage = storage
     this.emit = emit
     this.ai = ai
     this.partition = partition || PARTITION
+    this.onDailyRollover = onDailyRollover
+    this._lastKnownDateKey = localDateKey()
     this.window = null
     this.discoveryWindow = null
     this.pollTimer = null
@@ -887,6 +1106,55 @@ class DouyinService {
     const savedPairs = (this.storage?.get().lastSentPairs || []).filter(p => Date.now() - p.at < 86400000)
     this.lastSent = new Map(savedPairs.map(p => [p.name, p.text]))
     this.lastReplyTime = new Map()
+    this._hasPendingPassiveWorkInRound = false
+    this._proactiveEngine = null
+  }
+
+  recordProactiveOutcome(outcome) {
+    if (!this.storage?.get || !this.storage?.update) return null
+    const fuse = recordOutcome(this.storage.get(), outcome)
+    this.storage.update(fuse.patch)
+    if (fuse.locked) {
+      this.log('proactive_quality_fuse_locked', `主动触达质量保险丝触发锁死（${fuse.lockReason}）`, {
+        lockReason: fuse.lockReason,
+        fpCount: fuse.fpCount,
+        fabCount: fuse.fabCount,
+      })
+    }
+    return fuse
+  }
+
+  getProactiveEngine() {
+    if (this._proactiveEngine) return this._proactiveEngine
+    this._proactiveEngine = createProactiveEngine({
+      getState: () => this.storage.get(),
+      patchState: (patch) => {
+        const next = this.storage.update(patch)
+        if (patch && Object.prototype.hasOwnProperty.call(patch, 'pendingDrafts')) {
+          this.emitEvent('drafts', { drafts: next.pendingDrafts || [] })
+        }
+        return next
+      },
+      hasPendingPassiveWork: () => Boolean(this._hasPendingPassiveWorkInRound || this.incomingQueueMap().size > 0),
+      callVeto: async (args) => {
+        if (!this.ai?.vetoProactiveHook) throw new Error('vetoProactiveHook 不可用')
+        return this.ai.vetoProactiveHook(args)
+      },
+      generateDraft: async (args) => {
+        if (!this.ai?.draftProactiveFollowup) return null
+        return this.ai.draftProactiveFollowup({
+          ...args,
+          onFabrication: () => this.recordProactiveOutcome('fabrication'),
+        })
+      },
+      getBudgetLevel: ({ contact, now }) => {
+        if (!this.ai?.costGate) return undefined
+        const contactTier = contact?.profile?.relationshipTier || ''
+        return this.ai.costGate.getSnapshot({ now, contact, contactTier }).budgetLevel
+      },
+      log: (type, message, detail) => this.log(type, message, detail),
+    })
+    return this._proactiveEngine
   }
 
   findFfmpegPath() {
@@ -934,6 +1202,98 @@ class DouyinService {
     }
   }
 
+  // 正片感知：在已登录的 discovery 窗口里取真实证据。
+  // 视频：seek 到 40%/75% 截真实解码帧（跳过片头与封面），单帧 1.5 秒硬熔断；
+  // 图文：从详情 API 数据层取 aweme.images 全量原图直链（首图只当引子，事实看后续图）。
+  // 拿不到就诚实返回空，绝不回头截气泡封面凑数。
+  async captureDiscoveryMediaFrames(win, awemeId, maxFrames = 2) {
+    const empty = { frames: [], labels: [], decoded: 0, albumDataUrls: [], albumLabels: [], albumCount: 0 }
+    if (!win || win.isDestroyed()) return empty
+    const frameLimit = Math.max(1, Math.min(4, Math.floor(Number(maxFrames) || 0)))
+    try {
+      const pageUrl = String(win.webContents.getURL() || '')
+      const isNotePage = /\/note\//i.test(pageUrl)
+      const player = await win.webContents.executeJavaScript(`(${discoveryPlayerInfo.toString()})()`).catch(() => null)
+      if (!isNotePage && player?.hasVideo) {
+        const ratios = player.duration > 0 && player.duration < 2 ? [0.5] : [0.4, 0.75]
+        const frames = []
+        const labels = []
+        for (const ratio of ratios.slice(0, frameLimit)) {
+          // 每帧都重新确认页面还停在目标作品上，严防切到推荐流张冠李戴
+          const currentId = String(win.webContents.getURL() || '').match(/(?:modal_id=|\/(?:video|note)\/)(\d+)/)?.[1] || ''
+          if (awemeId && currentId && currentId !== awemeId) break
+          const seeked = await Promise.race([
+            win.webContents.executeJavaScript(`(${discoverySeekTo.toString()})(${ratio})`).catch(() => false),
+            sleep(1500).then(() => false),
+          ])
+          if (!seeked) continue
+          await sleep(50)
+          if (win.isDestroyed()) break
+          const image = await win.webContents.capturePage(player.rect).catch(() => null)
+          if (!image || image.isEmpty()) continue
+          const size = image.getSize()
+          const scale = Math.min(1, 640 / size.width, 640 / size.height)
+          const resized = scale < 1 ? image.resize({ width: Math.max(1, Math.round(size.width * scale)), height: Math.max(1, Math.round(size.height * scale)), quality: 'good' }) : image
+          const dataUrl = `data:image/jpeg;base64,${resized.toJPEG(58).toString('base64')}`
+          if (dataUrl.length <= 220000 && !frames.includes(dataUrl)) {
+            frames.push(dataUrl)
+            labels.push(ratio === 0.4 ? '正片帧@40%（起因铺垫）' : ratio === 0.75 ? '正片帧@75%（反转/结局）' : '正片帧@50%')
+          }
+        }
+        if (frames.length) return { ...empty, frames, labels, decoded: frames.length, durationSec: Number(player.duration) || 0 }
+      }
+      const album = await win.webContents.executeJavaScript(`(${discoveryAlbumImages.toString()})(${JSON.stringify(String(awemeId || ''))})`).catch(() => null)
+      const allUrls = Array.isArray(album?.urls) ? album.urls : []
+      if (allUrls.length) {
+        const indexes = allUrls.length <= 4
+          ? allUrls.map((_, i) => i)
+          : [...new Set([0, 1, Math.floor(allUrls.length / 2), allUrls.length - 1])]
+        const albumDataUrls = []
+        const albumLabels = []
+        for (const index of indexes.slice(0, 4)) {
+          const dataUrl = await this.downloadMediaImage(allUrls[index]).catch(() => null)
+          if (dataUrl) {
+            albumDataUrls.push(dataUrl)
+            albumLabels.push(index === 0 ? `图片${index + 1}（封面/起始）` : `图片${index + 1}（共${allUrls.length}张）`)
+          }
+        }
+        if (albumDataUrls.length) return { ...empty, albumDataUrls, albumLabels, albumCount: allUrls.length, albumImageUrls: allUrls }
+        return { ...empty, albumCount: allUrls.length, albumImageUrls: allUrls }
+      }
+      if (!isNotePage && player?.hasVideo && Number(player.duration) > 0) return { ...empty, durationSec: Number(player.duration) }
+      return empty
+    } catch {
+      return empty
+    }
+  }
+
+  // 下载图文原图为 data URL（浏览器 UA + Referer；超时/过大直接放弃）
+  async downloadMediaImage(url) {
+    const target = String(url || '')
+    if (!/^https?:\/\//i.test(target)) return null
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 4000)
+    try {
+      const resp = await fetch(target, {
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          Referer: 'https://www.douyin.com/',
+        },
+      })
+      if (!resp.ok) return null
+      const buf = Buffer.from(await resp.arrayBuffer())
+      if (!buf.length || buf.length > 1500000) return null
+      const mime = String(resp.headers.get('content-type') || '').split(';')[0].trim()
+      const kind = /png/i.test(mime) ? 'image/png' : /webp/i.test(mime) ? 'image/webp' : 'image/jpeg'
+      return `data:${kind};base64,${buf.toString('base64')}`
+    } catch {
+      return null
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   async readVideoCommentContext(media, name, options = {}, sourceWindow = null) {
     const limit = Math.max(0, Math.min(50, Math.floor(Number(options.commentLimit || 0) || 0)))
     if (!limit) return {}
@@ -945,7 +1305,11 @@ class DouyinService {
     if (!win) return {}
     try {
       if (hasShareUrl) {
-        await win.loadURL(media.shareUrl, { timeout: 15000 }).catch(() => {})
+        await Promise.race([
+          win.loadURL(media.shareUrl).catch(() => {}),
+          new Promise((resolve) => setTimeout(resolve, 12000)),
+        ])
+        if (win.isDestroyed()) return {}
         // 立即静音并暂停视频播放，防止自动播放完后切到下一个视频
         await win.webContents.executeJavaScript(`(() => {
           try {
@@ -981,6 +1345,19 @@ class DouyinService {
           document.querySelectorAll('video').forEach((v) => { v.pause(); v.muted = true })
         } catch {}
       })()`).catch(() => {})
+      // 正片感知（与读评论同一趟顺手取证）：视频 seek 双帧 / 图文全量原图，拿不到就空手而归
+      let discoveryMedia = null
+      if (hasShareUrl && Number(options.maxFrames) > 0) {
+        discoveryMedia = await this.captureDiscoveryMediaFrames(win, targetAwemeId, Number(options.maxFrames)).catch(() => null)
+        if (discoveryMedia && (discoveryMedia.decoded > 0 || discoveryMedia.albumDataUrls.length)) {
+          this.log('video_discovery_frames', `已在公开页捕获 ${name} 的正片证据`, {
+            name,
+            decodedFrames: discoveryMedia.decoded || 0,
+            albumImages: discoveryMedia.albumDataUrls.length,
+            albumTotal: discoveryMedia.albumCount || 0,
+          })
+        }
+      }
       await win.webContents.executeJavaScript(`(() => {
         const normalize = (value) => String(value || '').replace(/\\s+/g, ' ').trim()
         const visible = (node) => {
@@ -1086,6 +1463,7 @@ class DouyinService {
           }
         }
         const apiComments = []
+        const apiStructuredComments = []
         const commentUrls = [...new Set(performance.getEntriesByType('resource')
           .map((entry) => String(entry.name || ''))
           .filter((url) => /aweme\\/v1\\/web\\/comment\\/list\\//i.test(url)))]
@@ -1097,13 +1475,27 @@ class DouyinService {
             const payload = await response.json()
             for (const item of (Array.isArray(payload?.comments) ? payload.comments : [])) {
               const text = normalize(item?.text || item?.comment_text || item?.content || '', 180)
-              if (text.length >= 2 && !apiComments.includes(text)) apiComments.push(text)
+              if (text.length >= 2 && !apiComments.includes(text)) {
+                apiComments.push(text)
+                const rawDigg = item?.digg_count ?? item?.diggCount
+                const hasDigg = rawDigg !== undefined && rawDigg !== null && Number.isFinite(Number(rawDigg))
+                const authorId = String(item?.user?.sec_uid || item?.user?.uid || item?.sec_uid || item?.user_id || '').trim()
+                const labelText = String(item?.label_text || (Array.isArray(item?.label_list) ? item.label_list.map((l) => l?.text || l?.label_text || '').join(' ') : '') || '')
+                apiStructuredComments.push({
+                  text,
+                  ...(hasDigg ? { diggCount: Math.max(0, Math.floor(Number(rawDigg))) } : {}),
+                  ...(authorId ? { authorId } : {}),
+                  isTop: Boolean(item?.stick_label || item?.is_top || item?.top),
+                  isAuthor: Boolean(item?.is_author || item?.author_reply || /作者/.test(labelText)),
+                  isAuthorDigged: Boolean(item?.is_author_digged || item?.author_digged),
+                })
+              }
               if (apiComments.length >= limit) break
             }
           } catch {}
           if (apiComments.length >= limit) break
         }
-        return { title, description, author, apiComments, comments, source: location.href }
+        return { title, description, author, apiComments, apiStructuredComments, comments, source: location.href }
       })()`).catch((error) => ({ error: error.message }))
       if (context?.mismatch) {
         this.log('video_comments_mismatch', `公开页内容提取发现视频 ID 不符（目标 ${targetAwemeId} vs 当前 ${context.currentId}），已丢弃无关评论`, {
@@ -1119,6 +1511,9 @@ class DouyinService {
         comments: Array.isArray(context?.apiComments) && context.apiComments.length
           ? context.apiComments
           : context?.comments,
+        structuredComments: Array.isArray(context?.apiStructuredComments) && context.apiStructuredComments.length
+          ? context.apiStructuredComments
+          : undefined,
       }, limit)
       if (normalized.videoComments.length || normalized.videoPageTitle || normalized.videoPageDescription) {
         this.log('video_comments_captured', `已读取 ${name} 的视频公开页评论`, {
@@ -1127,7 +1522,7 @@ class DouyinService {
           titleFound: Boolean(normalized.videoPageTitle),
         })
       }
-      return { ...normalized, videoPageUrlFound: Boolean(hasShareUrl || context?.source || sourceWindow) }
+      return { ...normalized, discoveryMedia, videoPageUrlFound: Boolean(hasShareUrl || context?.source || sourceWindow) }
     } catch (error) {
       this.log('video_comments_unavailable', `${name} 视频评论未读取`, { name, error: error.message })
       return { videoCommentError: error.message || 'video_comments_unavailable', videoPageUrlFound: hasShareUrl }
@@ -1700,17 +2095,24 @@ class DouyinService {
             for (let current = row, depth = 0; current && depth < 5; current = current.parentElement, depth += 1) classes += ' ' + String(current.className || '')
             const me = /isFromMe|MessageItemTextisFromMe/i.test(classes) || /(?:^|[\\s_-])(self|mine|my|right|send|owner)(?:[\\s_-]|$)/i.test(classes)
             const them = /(?:^|[\\s_-])(other|left|receive|peer)(?:[\\s_-]|$)/i.test(classes)
-            const avatar = row.querySelector('[class*="avatar" i], img[src*="avatar"], [class*="Avatar" i]')
+            const candidateAvatars = [...row.querySelectorAll('[class*="avatar" i], img[src*="avatar"], [class*="Avatar" i]')]
+              .filter((node) => !node.closest('[class*="ShareAweme" i], [class*="CommentShare" i], [class*="author" i], [class*="aweme" i], [class*="card" i], [class*="video" i], [class*="article" i], [class*="share" i]'))
+            const avatar = candidateAvatars[0] || null
             let avatarRect = null
             if (avatar) {
               const ar = avatar.getBoundingClientRect()
-              if (ar.width > 0 && ar.height > 0) avatarRect = { left: ar.left, width: ar.width, top: ar.top, height: ar.height }
+              if (ar.width > 0 && ar.height > 0) avatarRect = { left: ar.left, width: ar.width, right: ar.right, top: ar.top, height: ar.height }
             }
             const bubble = row.querySelector('[class*="MessageItemShareAweme" i], [class*="ShareAweme" i], [class*="MessageItemText" i], [class*="cardMsg" i], [class*="imageMsg" i], [class*="mediaMsg" i], [class*="textMsg" i], [class*="bubble" i], video, img:not([class*="avatar" i])')
               || row.querySelector('[class*="content"]:not([class*="rowBox"]):not([class*="columnBox"]):not([class*="contentBox"]):not([class*="ClickArea" i]), [class*="text"], [style*="background-image"], [class*="video" i], [class*="image" i], [class*="card" i]')
               || row
             const bubbleRect = bubble.getBoundingClientRect()
-            return { row, rect, bubbleRect, avatarRect, me, them }
+            const distRight = Math.abs(rect.right - bubbleRect.right)
+            const distLeft = Math.abs(bubbleRect.left - rect.left)
+            const rowStyle = window.getComputedStyle(row)
+            const isFlexEnd = rowStyle.justifyContent === 'flex-end' || rowStyle.flexDirection === 'row-reverse'
+            const isFlexStart = rowStyle.justifyContent === 'flex-start'
+            return { row, rect, bubbleRect, avatarRect, distRight, distLeft, isFlexEnd, isFlexStart, me, them }
           })
           .filter(Boolean)
           .sort((left, right) => left.rect.top - right.rect.top)
@@ -1718,8 +2120,19 @@ class DouyinService {
         if (!selected) return null
         const divider = editorRect ? editorRect.left + editorRect.width / 2 : innerWidth * 0.65
         let role = selected.me ? 'me' : selected.them ? 'contact' : null
+        if (!role) {
+          if (selected.isFlexEnd || (selected.distRight + 30 < selected.distLeft)) {
+            role = 'me'
+          } else if (selected.distLeft + 30 < selected.distRight) {
+            role = 'contact'
+          }
+        }
         if (!role && selected.avatarRect) {
-          role = (selected.avatarRect.left + selected.avatarRect.width / 2) > divider ? 'me' : 'contact'
+          const avatarDistRight = Math.abs(selected.rect.right - selected.avatarRect.right)
+          const avatarDistLeft = Math.abs(selected.avatarRect.left - selected.rect.left)
+          if (avatarDistRight + 30 < avatarDistLeft) role = 'me'
+          else if (avatarDistLeft + 30 < avatarDistRight) role = 'contact'
+          else role = (selected.avatarRect.left + selected.avatarRect.width / 2) > divider ? 'me' : 'contact'
         }
         if (!role) {
           role = (selected.bubbleRect.left + selected.bubbleRect.width / 2) > divider ? 'me' : 'contact'
@@ -1741,6 +2154,8 @@ class DouyinService {
           if ('currentSrc' in node) add(urls, node.currentSrc)
         }
         const text = String(selected.row.innerText || selected.row.textContent || '').replace(/\\s+/g, ' ').trim()
+        const isSystemNotice = /(?:对方|你)?(?:领取|点亮)了?火星|火星已点亮|拍了拍(?:你|我)|开启了?朋友验证|开启了?免打扰/i.test(text)
+        if (isSystemNotice) role = 'system'
         const comparableText = text.replace(/(?:刚刚|昨天|今天|星期[一二三四五六日天]|\\d+(?:分钟|小时|天)前|\\d{1,2}:\\d{2}|\\d{1,2}月\\d{1,2}日)/g, ' ').replace(/\\s+/g, ' ').trim()
         const fallbackOrdinal = rows.slice(0, -1).filter((item) => {
           const itemText = String(item.row.innerText || item.row.textContent || '').replace(/(?:刚刚|昨天|今天|星期[一二三四五六日天]|\\d+(?:分钟|小时|天)前|\\d{1,2}:\\d{2}|\\d{1,2}月\\d{1,2}日)/g, ' ').replace(/\\s+/g, ' ').trim()
@@ -1796,6 +2211,7 @@ class DouyinService {
           const rect = node.getBoundingClientRect()
           let signature = ''
           for (let parent = node, depth = 0; parent && depth < 6; parent = parent.parentElement, depth += 1) signature += ' ' + String(parent.className || '')
+          const markedRole = node.getAttribute('data-xusheng-latest-message')
           const selfByClass = /MessageItemTextisFromMe|isFromMe|(?:^|[\\s_-])(self|mine|my|right|send|owner)(?:[\\s_-]|$)/i.test(signature)
           const contactByClass = /(?:^|[\\s_-])(other|left|receive|peer)(?:[\\s_-]|$)/i.test(signature)
           const mediaNode = [...node.querySelectorAll('video, [style*="background-image"], [class*="video" i], [class*="image" i], [class*="sticker" i], [class*="emoji" i], [class*="card" i], img')].find((candidate) => {
@@ -1807,9 +2223,20 @@ class DouyinService {
           if (!rect.width || !rect.height || rect.bottom <= 0 || rect.top >= innerHeight) return null
           const roleNode = mediaNode || node
           const mediaRect = roleNode.getBoundingClientRect()
+          const distRight = Math.abs(rect.right - mediaRect.right)
+          const distLeft = Math.abs(mediaRect.left - rect.left)
+          const rowStyle = window.getComputedStyle(node)
+          const isFlexEnd = rowStyle.justifyContent === 'flex-end' || rowStyle.flexDirection === 'row-reverse'
           const center = mediaRect.left + mediaRect.width / 2
           const divider = editorRect ? editorRect.left + editorRect.width / 2 : innerWidth * 0.65
-          const role = selfByClass ? 'me' : contactByClass ? 'contact' : center > divider ? 'me' : 'contact'
+          let role = null
+          if (markedRole === 'me') role = 'me'
+          else if (markedRole === 'contact') role = 'contact'
+          else if (selfByClass) role = 'me'
+          else if (contactByClass) role = 'contact'
+          else if (isFlexEnd || (distRight + 30 < distLeft)) role = 'me'
+          else if (distLeft + 30 < distRight) role = 'contact'
+          else role = center > divider ? 'me' : 'contact'
           const video = node.querySelector('video')
           const videoCandidate = video || node.querySelector('[class*="video" i], [class*="player" i], [class*="play" i]')
           const poster = video?.poster || node.querySelector('img')?.currentSrc || node.querySelector('img')?.src || ''
@@ -2098,58 +2525,30 @@ class DouyinService {
       }
     }
     const frames = []
-    const capture = async (rect = media.rect) => {
-      const image = await win.webContents.capturePage(rect)
-      if (image.isEmpty()) return
-      const size = image.getSize()
-      const scale = Math.min(1, 640 / size.width, 640 / size.height)
-      const resized = scale < 1 ? image.resize({ width: Math.max(1, Math.round(size.width * scale)), height: Math.max(1, Math.round(size.height * scale)), quality: 'good' }) : image
-      const frame = `data:image/jpeg;base64,${resized.toJPEG(58).toString('base64')}`
-      if (frame.length <= 220_000 && !frames.includes(frame)) frames.push(frame)
-    }
-    const seek = async (ratio) => win.webContents.executeJavaScript(`new Promise((resolve) => {
-      const video = document.querySelector('[data-xusheng-media-capture="latest"] video')
-      if (!video) return resolve(false)
-      video.pause(); video.muted = true
-      const seekNow = () => {
-        if (!Number.isFinite(video.duration) || video.duration <= 0) return resolve(false)
-        const done = () => { video.removeEventListener('seeked', done); resolve(true) }
-        video.addEventListener('seeked', done, { once: true })
-        setTimeout(done, 1500)
-        video.currentTime = Math.max(0, Math.min(video.duration - 0.05, video.duration * ${Number(ratio)}))
-      }
-      const source = video.currentSrc || video.src || video.querySelector('source')?.src || ''
-      if (video.readyState < 1 && /^https?:\\/\\//i.test(source)) {
-        try { video.src = source; video.load() } catch {}
-      } else {
-        try { video.load() } catch {}
-      }
-      if (Number.isFinite(video.duration) && video.duration > 0 && video.readyState >= 1) return seekNow()
-      const ready = () => { video.removeEventListener('loadedmetadata', ready); seekNow() }
-      video.addEventListener('loadedmetadata', ready, { once: true })
-      setTimeout(() => { video.removeEventListener('loadedmetadata', ready); seekNow() }, 2500)
-    })`).catch(() => false)
     let decodedVideoFrames = 0
-    if (!shouldCaptureFrames) {
-      // Public-page modes intentionally avoid screenshots, posters and video frames.
-    } else if (media.isVideo) {
-      // 视频只采用真实解码出的关键帧（seek 到具体时间点截取）；
-      // 不再使用气泡截图和封面 poster —— 封面与视频内容常常不符，据此回复容易编错画面。
-      for (const ratio of (maxFrames > 2 ? [0.2, 0.68] : maxFrames >= 1 ? [0.5] : [])) {
-        if (await seek(ratio)) {
-          await capture(media.videoRect || media.rect)
-          decodedVideoFrames += 1
-        }
-      }
-    } else {
-      await capture()
-    }
-    this.log(recognition.publicPageOnly === true ? 'video_public_context_attempted' : 'media_captured', recognition.publicPageOnly === true ? `已尝试读取 ${name} 的视频公开页文案和评论` : `Captured media from ${name}`, { name, frames: Math.min(frames.length, maxFrames), video: media.isVideo, videoAddressFound: Boolean(media.videoUrl), videoPageUrlFound: Boolean(media.shareUrl), shareUrl: String(media.shareUrl || '').slice(0, 120), shareText: String(media.shareText || '').slice(0, 120), openPoint: media.openPoint, domHint: media.domHint, posterFound: shouldCaptureFrames && Boolean(media.posterUrl), mode: recognition.mode || 'smart', publicPageOnly: recognition.publicPageOnly === true })
+    let frameLabels = []
+    let albumImageCount = 0
+    // 不再截气泡卡片图冒充正片，也不在聊天窗里 seek 气泡播放器：气泡里没有真实解码，
+    // 那张图本质是封面海报。正片帧/图文原图改由 readVideoCommentContext 在已登录
+    // discovery 窗口读评论的同一趟里取回（见 captureDiscoveryMediaFrames）。
+    this.log(recognition.publicPageOnly === true ? 'video_public_context_attempted' : 'media_captured', recognition.publicPageOnly === true ? `已尝试读取 ${name} 的视频公开页文案和评论` : `Captured media from ${name}`, { name, frames: 0, video: media.isVideo, videoAddressFound: Boolean(media.videoUrl), videoPageUrlFound: Boolean(media.shareUrl), shareUrl: String(media.shareUrl || '').slice(0, 120), shareText: String(media.shareText || '').slice(0, 120), openPoint: media.openPoint, domHint: media.domHint, posterFound: Boolean(media.posterUrl), mode: recognition.mode || 'smart', publicPageOnly: recognition.publicPageOnly === true })
     const [audioMeta, commentMeta] = await Promise.all([
       recognition.audio === false || recognition.publicPageOnly === true ? Promise.resolve({}) : this.transcribeCapturedMediaAudio(media, name, win),
       this.readVideoCommentContext(media, name, recognition, win),
     ])
     const mergedCommentMeta = mergePublicMediaContext(commentMeta, media.shareText || '', recognition.commentLimit || 5)
+    const discoveryMedia = commentMeta?.discoveryMedia || null
+    if (discoveryMedia) {
+      if (media.isVideo && discoveryMedia.frames?.length) {
+        frames.push(...discoveryMedia.frames)
+        frameLabels = discoveryMedia.labels || []
+        decodedVideoFrames = discoveryMedia.decoded || discoveryMedia.frames.length
+      } else if (!media.isVideo && discoveryMedia.albumDataUrls?.length) {
+        frames.push(...discoveryMedia.albumDataUrls)
+        frameLabels = discoveryMedia.albumLabels || []
+        albumImageCount = discoveryMedia.albumCount || discoveryMedia.albumDataUrls.length
+      }
+    }
     if (recognition.publicPageOnly === true) {
       this.log('video_public_context_ready', `已整理 ${name} 的视频文案和评论上下文`, {
         name,
@@ -2160,23 +2559,43 @@ class DouyinService {
         error: mergedCommentMeta.videoCommentError || '',
       })
     }
+    const hasTextContext = Boolean(mergedCommentMeta.videoComments.length || mergedCommentMeta.videoPageDescription || mergedCommentMeta.videoPageTitle)
+    const shareUrl = String(media.shareUrl || '').trim()
+    const awemeId = (shareUrl.match(/(?:modal_id=|\/(?:video|note)\/)(\d+)/)?.[1]) || (shareUrl.match(/\d{15,22}/)?.[0]) || ''
+    const durationSec = Number(media.duration) > 0 ? Number(media.duration) : (Number(discoveryMedia?.durationSec) > 0 ? Number(discoveryMedia.durationSec) : 0)
+    const images = Array.isArray(discoveryMedia?.albumImageUrls) && discoveryMedia.albumImageUrls.length ? discoveryMedia.albumImageUrls : undefined
+    let videoPath = ''
+    if (media.isVideo && media.videoUrl) {
+      const headers = await this.mediaRequestHeaders(media.videoUrl, win).catch(() => ({}))
+      videoPath = await cacheIncomingVideoFile(media.videoUrl, headers, { awemeId }).catch(() => '')
+    }
     const result = normalizeCapturedMedia({
       ...mergedCommentMeta,
       ...audioMeta,
-      frames: frames.slice(0, maxFrames),
+      frames: frames.slice(0, 4),
+      frameLabels,
+      albumImageCount,
+      videoUrl: media.videoUrl || '',
+      shareUrl,
+      awemeId,
+      durationSec,
+      ...(images ? { images } : {}),
+      ...(videoPath ? { videoPath } : {}),
+      isCover: false,
       mediaKind: media.isVideo ? 'video' : 'media',
       detectedVideo: media.isVideo,
       videoReady: media.isVideo && decodedVideoFrames > 0,
       decodedVideoFrames,
       videoAddressFound: Boolean(media.videoUrl),
       videoPageUrlFound: Boolean(media.shareUrl || mergedCommentMeta.videoPageUrlFound),
-      posterFound: shouldCaptureFrames && Boolean(media.posterUrl),
-      captureSource: 'message_bubble',
-      confidence: shouldCaptureFrames ? (media.isVideo ? (decodedVideoFrames > 0 ? 'high' : 'none') : (frames.length ? 'medium' : 'none')) : (mergedCommentMeta.videoComments.length || mergedCommentMeta.videoPageDescription || mergedCommentMeta.videoPageTitle ? 'medium' : 'none'),
-      reason: shouldCaptureFrames ? (media.isVideo && decodedVideoFrames <= 0 ? 'video_not_decoded' : '') : 'public_page_only',
+      posterFound: Boolean(media.posterUrl),
+      captureSource: decodedVideoFrames > 0 ? 'discovery_player_seek' : (albumImageCount > 0 ? 'aweme_images_data' : 'text_only'),
+      confidence: decodedVideoFrames > 0 || albumImageCount > 0 ? 'high' : (hasTextContext ? 'medium' : 'none'),
+      reason: decodedVideoFrames > 0 ? 'decoded_frames_40_75' : (albumImageCount > 0 ? 'album_images_full_set' : 'text_context_only'),
     })
     return result
   }
+
 
   async captureLatestIncomingVideo(name) {
     const win = await this.selectConversation(name)
@@ -2373,8 +2792,13 @@ class DouyinService {
     const index = contacts.findIndex((contact) => contact.name === name)
     const current = index >= 0 ? contacts[index] : { ...fallbackContact, id: fallbackContact.id || name, name }
     const human = options.human === true
+    const msgEntry = { role, text: value, at: options.at || new Date().toISOString() }
+    if (options.model) msgEntry.model = options.model
+    if (options.effectiveMode) msgEntry.effectiveMode = options.effectiveMode
+    if (options.modeSource) msgEntry.modeSource = options.modeSource
+    if (options.mediaTier) msgEntry.mediaTier = options.mediaTier
     // 对话历史保留全部消息（含 AI 生成的），仅用于提供聊天语境
-    const messages = mergeMessageHistory(current.learning?.messages, [{ role, text: value }])
+    const messages = mergeMessageHistory(current.learning?.messages, [msgEntry])
     // 风格统计只吸收真人消息：对方的发言、以及本人手动发送/配置的回复；
     // AI 自动生成或自动任务发送的消息不进风格数据，防止 AI 把自己的话当成"本人的说话习惯"越学越像自己。
     const stylePrev = Array.isArray(current.learning?.styleMessages)
@@ -2505,51 +2929,13 @@ class DouyinService {
     return { ok: true, kind: 'emoji', emojiName }
   }
 
-  async sendTask(name, task) {
-    const effectiveTask = resolveSparkTask(task)
-    if (effectiveTask?.kind === 'aiSpark') return this.sendAiSparkTask(name, effectiveTask)
-    if (effectiveTask?.kind === 'emoji') return this.sendEmoji(name, effectiveTask.emojiName || '\u65e9\u4e0a\u597d')
-    if (effectiveTask?.kind === 'combo') {
-      await this.sendMessage(name, effectiveTask?.message || '', { source: 'spark_combo_text', allowedDrafts: sparkMessageOptions(effectiveTask) })
-      const emoji = await this.sendEmoji(name, effectiveTask.emojiName || '\u65e9\u4e0a\u597d')
-      return { ok: true, kind: 'combo', emojiName: emoji.emojiName, message: effectiveTask?.message || '' }
-    }
-    return this.sendMessage(name, effectiveTask?.message || '', { source: 'spark_text', allowedDrafts: sparkMessageOptions(effectiveTask) })
+  // 晨间播报 / 定时问候任务执行入口已永久封死下线
+  async sendTask(_name, _task) {
+    throw new Error('晨间播报/定时问候功能已永久下线')
   }
 
-  // AI 自动续火花：从行为池（该联系人近期聊天记录，按角色区分）生成一条当天自然的续火花消息并发送。
-  // AI 生成失败时回退到任务自带文案，保证续火花任务不会因此中断。
-  async sendAiSparkTask(name, task) {
-    if (!name) throw new Error('联系人名称不能为空')
-    this.assertCanSend(name)
-    const state = this.storage.get()
-    const contact = (state.contacts || []).find((item) => item.name === name)
-    let text = ''
-    let aiMeta = {}
-    let sparkWeather = ''
-    let sparkHotTopic = ''
-    if (this.ai?.draftSparkMessage) {
-      try {
-        try { await fetchHotTopicsCached() } catch { /* 热点抓取失败不阻塞，热点段落自动跳过 */ }
-        try { sparkWeather = await fetchWeatherContext(this.storage) } catch { sparkWeather = '' }
-        try { sparkHotTopic = hotTopicForSparkCached() } catch { sparkHotTopic = '' }
-        const draft = await this.ai.draftSparkMessage({ contact, task, weather: sparkWeather, hotTopic: sparkHotTopic })
-        if (draft?.ok && draft.text) {
-          text = String(draft.text).trim()
-          aiMeta = { source: 'ai_spark', ai: true, model: draft.model || '', provider: draft.provider || '', aiLabel: draft.aiLabel || 'AI' }
-        }
-      } catch (error) {
-        this.log('ai_spark_fallback', `${name} 的 AI 续火花文案生成失败，已回退默认文案`, { name, error: error.message })
-      }
-    }
-    if (!text) {
-      const hourNow = new Date().getHours()
-      const greeting = hourNow < 11 ? '早上好呀' : hourNow < 14 ? '中午好' : hourNow < 18 ? '下午好' : '晚上好'
-      text = sparkWeather ? `${greeting}，${sparkWeather}，今天也要照顾好自己呀～` : (String(task?.message || '').trim() || `${greeting}，今天也要照顾好自己呀～`)
-      aiMeta = { source: 'spark_text' }
-    }
-    await this.sendMessage(name, text, aiMeta)
-    return { ok: true, kind: 'aiSpark', message: text }
+  async sendAiSparkTask(_name, _task) {
+    throw new Error('晨间播报/定时问候功能已永久下线')
   }
   // 主动搭话：活跃时段内随机挑一位联系人，AI 结合其行为池（长期记忆 + 兴趣 + 最近聊天）生成自然话题主动发送。
   // 低频限流：每日总量、最小间隔、每联系人每天最多 1 条；黑名单/禁 AI 名单跳过。
@@ -2654,16 +3040,25 @@ class DouyinService {
             for (let c = row, d = 0; c && d < 4; c = c.parentElement, d += 1) sig += ' ' + String(c.className || '')
             const me = /isFromMe|MessageItemTextisFromMe/i.test(sig) || /(?:^|[\\s_-])(self|mine|my|right|send|owner)(?:[\\s_-]|$)/i.test(sig)
             const them = /(?:^|[\\s_-])(other|left|receive|peer)(?:[\\s_-]|$)/i.test(sig)
-            const avatar = row.querySelector('[class*="avatar" i], img[src*="avatar"], [class*="Avatar" i]')
+            const candidateAvatars = [...row.querySelectorAll('[class*="avatar" i], img[src*="avatar"], [class*="Avatar" i]')]
+              .filter((n) => !n.closest('[class*="ShareAweme" i], [class*="CommentShare" i], [class*="author" i], [class*="aweme" i], [class*="card" i], [class*="video" i], [class*="article" i], [class*="share" i]'))
+            const avatar = candidateAvatars[0] || null
             let avatarRect = null
             if (avatar) {
               const ar = avatar.getBoundingClientRect()
-              if (ar.width > 0 && ar.height > 0) avatarRect = { left: ar.left, width: ar.width, top: ar.top, height: ar.height }
+              if (ar.width > 0 && ar.height > 0) avatarRect = { left: ar.left, width: ar.width, right: ar.right, top: ar.top, height: ar.height }
             }
             const bubble = row.querySelector('[class*="MessageItemShareAweme" i], [class*="ShareAweme" i], [class*="MessageItemText" i], [class*="cardMsg" i], [class*="imageMsg" i], [class*="mediaMsg" i], [class*="textMsg" i], [class*="bubble" i], video, img:not([class*="avatar" i])')
               || row.querySelector('[class*="content"]:not([class*="rowBox"]):not([class*="columnBox"]):not([class*="contentBox"]):not([class*="ClickArea" i]), [class*="text"], [style*="background-image"], [class*="video" i], [class*="image" i], [class*="card" i]')
               || row
             const bubbleRect = bubble.getBoundingClientRect()
+            const distRight = Math.abs(rect.right - bubbleRect.right)
+            const distLeft = Math.abs(bubbleRect.left - rect.left)
+            const rowStyle = window.getComputedStyle(row)
+            const isFlexEnd = rowStyle.justifyContent === 'flex-end' || rowStyle.flexDirection === 'row-reverse'
+            const isFlexStart = rowStyle.justifyContent === 'flex-start'
+            const avatarDistRight = avatarRect ? Math.abs(rect.right - avatarRect.right) : null
+            const avatarDistLeft = avatarRect ? Math.abs(avatarRect.left - rect.left) : null
             return {
               withinMessageRow: true,
               rect: {
@@ -2673,6 +3068,12 @@ class DouyinService {
                 height: bubbleRect.height,
               },
               avatarRect,
+              distRight,
+              distLeft,
+              avatarDistRight,
+              avatarDistLeft,
+              isRightAligned: isFlexEnd || (distRight + 30 < distLeft),
+              isLeftAligned: distLeft + 30 < distRight,
               me,
               them,
             }
@@ -2827,8 +3228,14 @@ class DouyinService {
     const pairs = [...this.lastSent].map(([n, t]) => ({ name: n, text: t, at: Date.now() }))
     this.storage.update({ lastSentPairs: pairs })
     this.recordSuccessfulSend(name, 'text')
-    this.recordConversationMessage(name, 'me', normalized, {}, { human: !metadata.ai })
-    this.log('message_sent', `Sent a message to ${name}`, { name, text: normalized, source: metadata.source || 'manual', ai: Boolean(metadata.ai), model: metadata.model || '', provider: metadata.provider || '', aiLabel: metadata.aiLabel || '' })
+    this.recordConversationMessage(name, 'me', normalized, {}, {
+      human: !metadata.ai,
+      model: metadata.model || '',
+      effectiveMode: metadata.effectiveMode || '',
+      modeSource: metadata.modeSource || '',
+      mediaTier: metadata.mediaTier || '',
+    })
+    this.log('message_sent', `Sent a message to ${name}`, { name, text: normalized, source: metadata.source || 'manual', ai: Boolean(metadata.ai), model: metadata.model || '', provider: metadata.provider || '', aiLabel: metadata.aiLabel || '', effectiveMode: metadata.effectiveMode || '', modeSource: metadata.modeSource || '', mediaTier: metadata.mediaTier || '' })
     return { ok: true }
   }
 
@@ -2882,6 +3289,7 @@ class DouyinService {
       .filter((entry) => new Date(entry.at).getTime() >= cutoff)
       .slice(-1000)
     this.storage.update({ sendHistory })
+    this.emitEvent('send_recorded', { name, kind, sendHistory })
   }
 
   startWorker() {
@@ -2897,7 +3305,7 @@ class DouyinService {
         try {
           let timeoutHandle
           const roundTimeout = new Promise((_, reject) => {
-            timeoutHandle = setTimeout(() => reject(new Error('AUTOMATION_ROUND_TIMEOUT')), 120000)
+            timeoutHandle = setTimeout(() => reject(new Error('AUTOMATION_ROUND_TIMEOUT')), 180000)
           })
           try {
             await Promise.race([this.runAutomation(), roundTimeout])
@@ -2906,9 +3314,8 @@ class DouyinService {
           }
         } catch (error) {
           if (error && error.message === 'AUTOMATION_ROUND_TIMEOUT') {
-            this.log('worker_watchdog', '自动回复单轮执行超过 90 秒硬超时，已强制熔断并回收聊天窗口自愈', { detail: '避免渲染进程死锁导致 Worker 永久断链' })
+            this.log('worker_watchdog', '自动回复单轮执行超过 180 秒硬超时，已强制熔断并回收聊天窗口自愈', { detail: '避免渲染进程死锁导致 Worker 永久断链' })
             this.recycleChatWindow()
-            this.polling = false
           } else {
             this.log('worker_error', error ? error.message : String(error))
           }
@@ -3049,7 +3456,8 @@ class DouyinService {
         || (previewText.length >= 8 && previewText.includes(lastSentText.slice(0, 15)))
         || previewText.includes('【AI · ')
       )
-      if (isOutgoingEcho || contact.fromMe === true) {
+      const isSystemNotice = /(?:对方|你)?(?:领取|点亮)了?火星|火星已点亮|拍了拍(?:你|我)|开启了?朋友验证|开启了?免打扰/i.test(previewText)
+      if (isOutgoingEcho || contact.fromMe === true || isSystemNotice) {
         this.lastSeen.set(contact.name, currentMessageKey)
         continue
       }
@@ -3071,6 +3479,13 @@ class DouyinService {
         } catch (_) {}
       } else if (previewMediaKind && isMediaMessageKey(previous, contact.preview)) {
         currentMessageKey = previous
+      }
+      // 防线 1：如果页面最新一条消息明确是我自己发出的（如自己发送/分享的视频）或系统通知，更新基线，绝不入队！
+      if (incomingIdentity?.role === 'me' || incomingIdentity?.role === 'system') {
+        this.lastSeen.set(contact.name, currentMessageKey)
+        const queued = this.incomingQueueMap().get(contact.name)
+        if (queued) this.markIncomingConsumed(queued)
+        continue
       }
       // 基线：首见联系人只建基线不回复（防旧会话被意外回复）
       if (!hasPrevious && !(previewMediaKind && (Boolean(contact.unread) || recentlyReceived))) {
@@ -3107,7 +3522,7 @@ class DouyinService {
   // ③ 执行队列：串行处理规划结果，一次只跑一个 AI 调用 + 一次发送
   async drainIncomingQueue(ctx) {
     const queue = this.incomingQueueMap()
-    if (!queue.size) return
+    if (!queue.size) return { consumed: 0, deferred: 0, held: 0 }
     const startedAt = Date.now()
     const oldestEnqueuedAt = Math.min(...[...queue.values()].map((item) => item.enqueuedAt || startedAt))
     const plans = this.planIncomingQueue(ctx)
@@ -3118,6 +3533,8 @@ class DouyinService {
     for (const plan of plans) {
       if (plan.action === 'hold') { held += 1; continue }
       if (plan.action === 'defer') { deferred += 1; continue }
+      // 若本轮已消费至少 1 条且处理时间已达 45 秒，先行收工，剩余排队交由下一轮（几秒后）处理，避免单轮堆叠超时
+      if (consumed > 0 && Date.now() - startedAt >= 45000) { deferred += 1; break }
       const item = plan.item
       const contact = contactsByName.get(item.name)
       if (!contact) { queue.delete(item.name); continue }
@@ -3150,6 +3567,7 @@ class DouyinService {
         held,
       })
     }
+    return { consumed, deferred, held }
   }
 
   // 执行单条消息：页面级守卫 + AI 拟回复 + 发送。
@@ -3184,14 +3602,16 @@ class DouyinService {
     // 旧版把 null 当成"对方发的"处理，这是自动回复自言自语循环的直接来源。
     let fromMe = contact.fromMe === true
       ? true
-      : incomingIdentity?.role === 'me'
+      : (incomingIdentity?.role === 'me' || incomingIdentity?.role === 'system')
         ? true
         : incomingIdentity?.role === 'contact'
           ? false
           : await this.isLastMessageFromMe(contact.name)
     if (fromMe === true) {
       // 竞态保护：最后一条是"我"但预览像对方媒体时，可能是新消息被盖住——不消费，下轮重查
-      if (shouldDeferConsumptionOnFromMe(contact.preview, this.lastSent.get(contact.name) || '')) {
+      // 注意：如果已经经过窗口身份精确核实（incomingIdentity?.role === 'me'），说明窗口底部就是我发的消息/卡片，无需暂缓
+      const verifiedByWindow = incomingIdentity?.role === 'me'
+      if (!verifiedByWindow && shouldDeferConsumptionOnFromMe(contact.preview, this.lastSent.get(contact.name) || '')) {
         const deferTimes = (this.fromMeDeferCount?.get(contact.name) || 0) + 1
         if (deferTimes <= 2) {
           this.fromMeDeferCount?.set(contact.name, deferTimes)
@@ -3204,10 +3624,11 @@ class DouyinService {
           }
           return defer('', 15 * 1000)
         }
-        // 熔断保护：连续暂缓已达 2 次（累计等待超过 30 秒仍未改变），判定为角色误判，强制放行回复！
+        // 熔断保护：连续暂缓已达 2 次（累计等待超过 30 秒仍未改变），出清消费，坚决不向自己回复！
         this.fromMeDeferCount?.delete(contact.name)
-        this.log('auto_recheck', `${contact.name} 媒体消息连续暂缓达上限，触发熔断放行，强制判定为对方新消息并回复`, { name: contact.name, preview: String(contact.preview || '').slice(0, 60) })
-        fromMe = false
+        this.markIncomingConsumed(item)
+        this.log('auto_recheck', `${contact.name} 媒体消息连续暂缓达上限，确认为我方发出或无需回复，已闭环消费`, { name: contact.name, preview: String(contact.preview || '').slice(0, 60) })
+        return 'consumed'
       } else {
         this.fromMeDeferCount?.delete(contact.name)
         this.markIncomingConsumed(item)
@@ -3347,7 +3768,7 @@ class DouyinService {
             this.log('media_text_fallback', `${contact.name} 媒体画面未捕获，按聊天上下文语境回复`, { name: contact.name, mediaKind })
           }
         }
-        aiDraft = await this.ai.draft({ contact: enhancedContact, incoming: contact.preview, incomingMeta: timeMeta, videoFrames: useMediaForReply ? mediaCapture : undefined })
+        aiDraft = await this.ai.draft({ contact: enhancedContact, incoming: contact.preview, incomingMeta: timeMeta, videoFrames: useMediaForReply ? buildDraftMediaPayload(mediaCapture) : undefined })
         if (aiDraft?.ok && (aiDraft.labeledText || aiDraft.text)) {
           const model = aiDraft.model || providers?.[0]?.model || '当前模型'
           const label = aiDraft.aiLabel || `AI · ${model}`
@@ -3376,15 +3797,15 @@ class DouyinService {
         // 草稿模式：AI 生成的回复进入草稿列表等待人工确认
         if (settings.aiReplyDraftOnly === true) {
           const drafts = [...(this.storage.get().pendingDrafts || [])]
-          drafts.unshift({ id: Date.now(), at: new Date().toISOString(), name: contact.name, text: replyText + (aiDraft?.text2 ? '\n' + aiDraft.text2 : ''), incoming: String(contact.preview || ''), model: aiDraft?.model || '', provider: aiDraft?.provider || '', status: 'pending' })
+          drafts.unshift({ id: Date.now(), at: new Date().toISOString(), name: contact.name, text: replyText + (aiDraft?.text2 ? '\n' + aiDraft.text2 : ''), incoming: String(contact.preview || ''), model: aiDraft?.model || '', provider: aiDraft?.provider || '', effectiveMode: aiDraft?.effectiveMode || '', modeSource: aiDraft?.modeSource || '', mediaTier: aiDraft?.mediaTier || '', status: 'pending' })
           const capped = drafts.slice(0, 50)
           this.storage.update({ pendingDrafts: capped })
           this.emitEvent('drafts', { drafts: capped })
-          this.log('ai_draft_pending', `已为 ${contact.name} 生成 AI 草稿待确认`, { name: contact.name, text: replyText })
+          this.log('ai_draft_pending', `已为 ${contact.name} 生成 AI 草稿待确认`, { name: contact.name, text: replyText, effectiveMode: aiDraft?.effectiveMode || '', mediaTier: aiDraft?.mediaTier || '' })
           this.markIncomingConsumed(item)
           return 'consumed'
         }
-        const aiMeta = aiAttempted ? { ai: true, source: 'ai', model: aiDraft?.model || '', provider: aiDraft?.provider || '', aiLabel: aiDraft?.aiLabel || '' } : { source: 'rule' }
+        const aiMeta = aiAttempted ? { ai: true, source: 'ai', model: aiDraft?.model || '', provider: aiDraft?.provider || '', aiLabel: aiDraft?.aiLabel || '', effectiveMode: aiDraft?.effectiveMode || '', modeSource: aiDraft?.modeSource || '', mediaTier: aiDraft?.mediaTier || '' } : { source: 'rule' }
         // 拟人延迟：AI 回复不秒回，按长度加 1.5–12 秒随机"打字时间"
         if (aiAttempted) await sleep(humanReplyDelay(replyText))
         await this.sendMessage(contact.name, replyText, aiMeta)
@@ -3500,12 +3921,17 @@ class DouyinService {
 
   async runAutomation() {
     if (this.polling) return
+    const currentDateKey = localDateKey()
+    if (this._lastKnownDateKey !== currentDateKey) {
+      this._lastKnownDateKey = currentDateKey
+      try { this.onDailyRollover?.(currentDateKey) } catch {}
+    }
     const state = this.storage.get()
     const config = state.automation || {}
     const settings = state.settings || {}
 
-    // 空闲休眠守卫：若当前处于免打扰时段，或无实时回复需求且近期无续火花任务，休眠隐藏窗口释放 300MB+ 内存
-    if (shouldSleepChatWindow({ config, settings })) {
+    // 空闲休眠守卫：晨间播报/定时续火花已下线，忽略存量 sparks
+    if (shouldSleepChatWindow({ config: { ...config, sparks: [] }, settings })) {
       if (this.window && !this.window.isDestroyed() && !this.window.isVisible()) {
         this.log('window_idle_sleep', '当前账号处于免打扰期或无待办实时任务，已休眠后台聊天窗口以释放内存')
         this.recycleChatWindow()
@@ -3566,42 +3992,36 @@ class DouyinService {
 
       // ① 收集：只发现、只入队，不做任何回复动作
       await this.collectIncoming(contacts, ctx)
+      const hadPassiveWorkBefore = this.incomingQueueMap().size > 0
       // ② 规划 + ③ 执行：先统一判定，再严格串行处理（同一时刻只有一个 AI 调用和一次发送）
-      await this.drainIncomingQueue(ctx)
+      const drainStats = await this.drainIncomingQueue(ctx)
+      this._hasPendingPassiveWorkInRound = Boolean(
+        hadPassiveWorkBefore
+        || (drainStats && (drainStats.consumed > 0 || drainStats.deferred > 0 || drainStats.held > 0))
+        || this.incomingQueueMap().size > 0,
+      )
 
       const seenArr = [...this.lastSeen].map(([n, p]) => ({ name: n, preview: p, at: Date.now() }))
       if (this.storage?.update) this.storage.update({ lastSeenPairs: seenArr })
 
       const now = new Date()
-      const minutesNow = now.getHours() * 60 + now.getMinutes()
-      const sparks = [...(config.sparks || [])]
-      for (let index = 0; index < sparks.length; index += 1) {
-        const task = sparks[index]
-        const due = timeToMinutes(task.time) <= minutesNow
-        const retryReady = !task.lastAttemptAt || (Date.now() - Number(task.lastAttemptAt)) >= SPARK_RETRY_MS
-        if (!task.enabled || !due || task.lastRunDate === today || !retryReady) continue
-        if (this.hasSentConversationToday(task.name)) {
-          sparks[index] = { ...task, lastRunDate: today, lastAttemptAt: Date.now() }
-          this.storage.update({ automation: { ...this.storage.get().automation, sparks } })
-          this.log('spark_fill_skipped', `${task.name} 今天已有发送记录，本次无需补续`, { name: task.name, reason: 'sent_today' })
-          continue
-        }
-        if (!canSend(task.name)) continue
-        const attempted = { ...task, lastAttemptAt: Date.now() }
-        sparks[index] = attempted
-        this.storage.update({ automation: { ...this.storage.get().automation, sparks } })
-        try {
-          await this.sendTask(task.name, task)
-          sparks[index] = { ...attempted, lastRunDate: today, lastAttemptAt: Date.now() }
-          this.storage.update({ automation: { ...this.storage.get().automation, sparks } })
-          this.log('spark_sent', `${task.name} 的问候任务已完成`, { name: task.name })
-        } catch (error) {
-          this.log('spark_fill_failed', `${task.name} 问候任务执行失败，稍后重试`, { name: task.name, error: error.message })
-        }
-        if (index < sparks.length - 1) await sleep(1500)
-      }
+      // 晨间播报/定时问候调度循环已永久移除（不再触发 sparks 发送）
       // 主动伴聊：活跃时段内低频挑人主动聊
       try { await this.processProactiveChats(now, blacklist, aiDisabledContacts) } catch (error) { this.log('companion_error', `主动伴聊执行失败`, { error: error.message }) }
+      // 主动触达一期（提醒型）：仅在被动处理完成后的空闲时段运行，只读 state.contacts 快照，绝不新拉抖音数据
+      try {
+        const latestState = this.storage.get()
+        const proCfg = latestState.settings?.proactive || {}
+        const proEng = latestState.proactiveEngine || {}
+        const nowMs = now.getTime()
+        const isLocked = Boolean(latestState.settings?.proactiveLocked)
+        const dueInterval = (nowMs - (Number(proEng.lastScanAt) || 0)) >= 10 * 60 * 1000
+        if (proCfg.enabled && !isLocked && dueInterval && !this._hasPendingPassiveWorkInRound && this.incomingQueueMap().size === 0) {
+          await this.getProactiveEngine().scan()
+        }
+      } catch (error) {
+        this.log('proactive_scan_error', `主动触达扫描异常（已隔离不影响主循环）`, { error: error?.message || String(error) })
+      }
       // 长期记忆提炼：本轮最多 3 位联系人
       for (const candidate of factCandidates.slice(0, 3)) {
         if (!candidate?.name) continue
@@ -3637,6 +4057,7 @@ class DouyinService {
         } catch (_) { /* 话题总结失败不影响主流程 */ }
       }
     } finally {
+      this._hasPendingPassiveWorkInRound = false
       this.polling = false
     }
   }
@@ -3664,4 +4085,4 @@ class DouyinService {
     if (this.discoveryWindow && !this.discoveryWindow.isDestroyed()) this.discoveryWindow.destroy()
   }
 }
-module.exports = { AUTOMATION_POLL_MS, DouyinService, computePollDelay, humanReplyDelay, conversationTimeMeta, dailySparkMessage, extractConversationPreview, extractConversationTimeLabel, extractPublicCommentItemText, extractReactAwemeId, extractStreakCount, hasPublicMediaContext, hasReplyablePreviewText, isConversationTargetMatch, isUnavailableMediaReply, isVideoPreview, mediaPreviewKind, mergeMessageHistory, mergePublicMediaContext, normalizeCapturedMedia, normalizeCommentContext, normalizeVisibleMediaContext, normalizeVideoRecognitionMode, pickLatestChatMessageRole, resolveConversationSentAt, resolveSparkTask, shouldDeferConsumptionOnFromMe, shouldUseVideoFrameFallback, videoRecognitionOptions, shouldSleepChatWindow }
+module.exports = { AUTOMATION_POLL_MS, DouyinService, buildDraftMediaPayload, cacheIncomingVideoFile, computePollDelay, humanReplyDelay, conversationTimeMeta, dailySparkMessage, extractConversationPreview, extractConversationTimeLabel, extractPublicCommentItemText, extractReactAwemeId, extractStreakCount, hasPublicMediaContext, hasReplyablePreviewText, isConversationTargetMatch, isUnavailableMediaReply, isVideoPreview, mediaPreviewKind, mergeMessageHistory, mergePublicMediaContext, normalizeCapturedMedia, normalizeCommentContext, normalizeVisibleMediaContext, normalizeVideoRecognitionMode, pickLatestChatMessageRole, resolveConversationSentAt, resolveSparkTask, shouldDeferConsumptionOnFromMe, shouldUseVideoFrameFallback, videoRecognitionOptions, shouldSleepChatWindow }

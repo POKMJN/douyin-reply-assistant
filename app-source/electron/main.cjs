@@ -1,13 +1,36 @@
 const fs = require('node:fs')
-try {
-  fs.appendFileSync('D:\\续声\\boot.log', `\n[${new Date().toISOString()}] === PROCESS START argv=${JSON.stringify(process.argv)} pid=${process.pid} ===\n`)
-} catch {}
-const { app, BrowserWindow, ipcMain, shell, Tray, Menu, nativeImage, Notification, nativeTheme, session } = require('electron')
+const zlib = require('node:zlib')
+const { app, BrowserWindow, ipcMain, shell, Tray, Menu, nativeImage, Notification, nativeTheme, session, clipboard } = require('electron')
 const path = require('node:path')
+const { recordDismissedHook, markHookUsed, sweepExpiredDismissedHooks } = require('./hook-suppression.cjs')
+const { recordOutcome, DEFAULT_PROACTIVE_SETTINGS, normalizeProactiveEngineState } = require('./proactive-engine.cjs')
+const {
+  localIsoDateKey,
+  computeGlobalStateSnapshot,
+  computeNextMidnightDelayMs,
+  buildTrayMenuModel,
+  isInQuietHours,
+  createNotificationCoordinator,
+} = require('./ui-state-helpers.cjs')
+const { performDailyReset } = require('./daily-reset.cjs')
+const { createProactiveHandlers } = require('./proactive-ipc.cjs')
+
+// 试运行 / 隔离模式开关：设置独立 userData 且不读写 D:\续声\boot.log、不修改开机自启与协议注册
+const cliUserDataArg = process.argv.find((a) => typeof a === 'string' && a.startsWith('--user-data-dir='))
+const customUserData = process.env.DRA_USER_DATA || (cliUserDataArg ? cliUserDataArg.slice('--user-data-dir='.length) : '')
+const isTrialMode = process.env.DRA_TRIAL_MODE === '1' || process.argv.includes('--trial')
+if (customUserData) {
+  app.setPath('userData', path.resolve(customUserData))
+}
+const bootLogPath = isTrialMode ? path.join(app.getPath('userData'), 'trial-boot.log') : 'D:\\续声\\boot.log'
+const appendBootLog = (line) => {
+  try { fs.appendFileSync(bootLogPath, line) } catch {}
+}
+appendBootLog(`\n[${new Date().toISOString()}] === PROCESS START argv=${JSON.stringify(process.argv)} pid=${process.pid} trial=${isTrialMode} ===\n`)
 const { JsonStorage, normalizeContact } = require('./storage.cjs')
 const { SharedProvidersStore } = require('./providers-store.cjs')
 const { DouyinService } = require('./automation.cjs')
-const { AiService, fetchWeatherContext, fetchHotTopicsCached, hotTopicForSparkCached, normalizeBaseUrl, setGlobalWeatherCity, clearWeatherCache } = require('./ai-service.cjs')
+const { AiService, normalizeBaseUrl } = require('./ai-service.cjs')
 const { checkUpdate } = require('./update-service.cjs')
 
 let mainWindow
@@ -19,6 +42,10 @@ let activeAccount = null
 const services = new Map()
 let isQuitting = false
 let ownsBytedanceProtocol = false
+let midnightResetTimer = null
+let latestTrayMenuModel = null
+const notificationCoordinator = createNotificationCoordinator()
+const knownDraftIdsByAccount = new Map()
 
 function getActiveServices() {
   return (activeAccount && services.get(activeAccount)) || null
@@ -29,39 +56,31 @@ function getActiveStorage() {
 
 // 未捕获异常记录到日志但不退出：桌面自动化应用要尽量活着
 process.on('uncaughtException', (error) => {
-  try {
-    fs.appendFileSync('D:\\续声\\boot.log', `[${new Date().toISOString()}] UncaughtException: ${error?.stack || error?.message || error}\n`)
-  } catch {}
+  appendBootLog(`[${new Date().toISOString()}] UncaughtException: ${error?.stack || error?.message || error}\n`)
   try {
     getActiveStorage()?.addLog?.({ id: Date.now(), at: new Date().toISOString(), type: 'crash', message: '未捕获异常', detail: { error: String(error?.stack || error?.message || error) } })
   } catch {}
 })
 process.on('unhandledRejection', (reason) => {
-  try {
-    fs.appendFileSync('D:\\续声\\boot.log', `[${new Date().toISOString()}] UnhandledRejection: ${reason?.stack || reason?.message || reason}\n`)
-  } catch {}
+  appendBootLog(`[${new Date().toISOString()}] UnhandledRejection: ${reason?.stack || reason?.message || reason}\n`)
   try {
     getActiveStorage()?.addLog?.({ id: Date.now(), at: new Date().toISOString(), type: 'crash', message: '未处理的 Promise 拒绝', detail: { error: String(reason?.stack || reason?.message || reason) } })
   } catch {}
 })
 process.on('exit', (code) => {
-  try {
-    fs.appendFileSync('D:\\续声\\boot.log', `[${new Date().toISOString()}] process.exit code=${code}\n`)
-  } catch {}
+  appendBootLog(`[${new Date().toISOString()}] process.exit code=${code}\n`)
 })
 
 const BYTEDANCE_PROTOCOL = 'bytedance'
 const assetPath = (name) => path.join(__dirname, '..', 'dist', name)
 const hasBytedanceUrl = (argv) => argv.some((value) => typeof value === 'string' && /^bytedance:/i.test(value))
-const hasSingleInstanceLock = app.requestSingleInstanceLock()
-try {
-  fs.appendFileSync('D:\\续声\\boot.log', `[${new Date().toISOString()}] hasSingleInstanceLock=${hasSingleInstanceLock}\n`)
-} catch {}
+const hasSingleInstanceLock = isTrialMode ? true : app.requestSingleInstanceLock()
+appendBootLog(`[${new Date().toISOString()}] hasSingleInstanceLock=${hasSingleInstanceLock}\n`)
 
 // 抖音页面高频探测 bytedance:// 协议，每个探测拉起一个短命进程；
 // 拿不到单实例锁立即 exit(0)，避免进程堆积吃满内存。
 if (!hasSingleInstanceLock) {
-  try { fs.appendFileSync('D:\\续声\\boot.log', `[${new Date().toISOString()}] Exiting due to !hasSingleInstanceLock\n`) } catch {}
+  appendBootLog(`[${new Date().toISOString()}] Exiting due to !hasSingleInstanceLock\n`)
   app.exit(0)
 }
 
@@ -85,34 +104,12 @@ app.commandLine.appendSwitch('disable-domain-reliability')
 app.commandLine.appendSwitch('disable-gpu-memory-buffer-video-frames')
 app.commandLine.appendSwitch('disable-gpu-shader-disk-cache')
 
-// Windows 系统级内存工作集轻量修剪（调用 psapi.dll!EmptyWorkingSet 刷出物理工作集）
-const TRIM_PS_SCRIPT = `
-$p = Get-Process -Name '抖音回复助手' -ErrorAction SilentlyContinue
-if ($p) {
-  $d = @'
-using System;
-using System.Runtime.InteropServices;
-public static class WinMem {
-  [DllImport("psapi.dll")]
-  public static extern int EmptyWorkingSet(IntPtr h);
-}
-'@
-  if (-not ([System.Management.Automation.PSTypeName]'WinMem').Type) {
-    try { Add-Type -TypeDefinition $d } catch {}
-  }
-  foreach ($x in $p) {
-    try { [WinMem]::EmptyWorkingSet($x.Handle) } catch {}
-  }
-}
-`
-const TRIM_B64_CMD = Buffer.from(TRIM_PS_SCRIPT, 'utf16le').toString('base64')
-
+// 周期性内存回收：使用 V8 原生垃圾回收，纯进程内执行，绝不调用外部 PowerShell 或 cmd 脚本，避免触发杀软拦截
 function trimAppWorkingSet() {
-  if (process.platform !== 'win32') return
   try {
-    if (typeof global.gc === 'function') global.gc()
-    const cp = require('node:child_process')
-    cp.exec(`powershell.exe -NoProfile -NonInteractive -EncodedCommand ${TRIM_B64_CMD}`, { windowsHide: true }, () => {})
+    if (typeof global.gc === 'function') {
+      global.gc()
+    }
   } catch {}
 }
 
@@ -124,10 +121,14 @@ function imageOrFallback(...names) {
   return nativeImage.createEmpty()
 }
 
+function resolveWindowBgColor() {
+  const theme = getActiveStorage()?.get?.()?.appearance?.theme || 'auto'
+  const dark = theme === 'dark' || (theme === 'auto' && nativeTheme.shouldUseDarkColors)
+  return dark ? '#121214' : '#F2F2F7'
+}
+
 function showMainWindow() {
-  try {
-    fs.appendFileSync('D:\\续声\\boot.log', `[${new Date().toISOString()}] showMainWindow called (hasWindow=${Boolean(mainWindow)})\n`)
-  } catch {}
+  appendBootLog(`[${new Date().toISOString()}] showMainWindow called (hasWindow=${Boolean(mainWindow)})\n`)
   if (!mainWindow || mainWindow.isDestroyed()) {
     createWindow()
   }
@@ -135,6 +136,7 @@ function showMainWindow() {
   if (mainWindow.isMinimized()) {
     mainWindow.restore()
   }
+  try { mainWindow.setBackgroundColor(resolveWindowBgColor()) } catch {}
   mainWindow.show()
   // Windows 前台锁定绕过：置顶唤醒并聚焦后解除置顶
   mainWindow.setAlwaysOnTop(true)
@@ -143,9 +145,7 @@ function showMainWindow() {
 }
 
 app.on('second-instance', (_event, argv) => {
-  try {
-    fs.appendFileSync('D:\\续声\\boot.log', `[${new Date().toISOString()}] second-instance event received argv=${JSON.stringify(argv)}\n`)
-  } catch {}
+  appendBootLog(`[${new Date().toISOString()}] second-instance event received argv=${JSON.stringify(argv)}\n`)
   if (hasBytedanceUrl(argv)) return // 协议探测启动，静默吞掉
   showMainWindow()
 })
@@ -155,11 +155,11 @@ function createWindow() {
   // 只有系统开机启动携带 --hidden 时才静默隐藏；用户常规打开一律正常显示窗口
   const shouldStartHidden = isHiddenArg
   mainWindow = new BrowserWindow({
-    width: 1180,
-    height: 760,
+    width: 1280,
+    height: 820,
     minWidth: 960,
     minHeight: 640,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#202020' : '#f3f3f3',
+    backgroundColor: resolveWindowBgColor(),
     icon: assetPath('app-icon.png'),
     title: '抖音回复助手',
     autoHideMenuBar: true,
@@ -186,6 +186,7 @@ function createWindow() {
   })
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   mainWindow.once('ready-to-show', () => {
+    try { mainWindow.setBackgroundColor(resolveWindowBgColor()) } catch {}
     if (!shouldStartHidden) {
       mainWindow.show()
       mainWindow.focus()
@@ -202,6 +203,7 @@ function createWindow() {
 }
 
 function applySystemSettings(settings = {}) {
+  if (isTrialMode) return
   if (process.platform === 'win32') {
     app.setLoginItemSettings({
       openAtLogin: Boolean(settings.launchOnStartup),
@@ -212,51 +214,251 @@ function applySystemSettings(settings = {}) {
   }
 }
 
-// 桌面通知：按"产生事件的账号"自己的通知设置过滤
+// 14x14 实心圆点 PNG（用于托盘异常状态提示与菜单首行红标，零外部依赖）
+function buildSolidDotPng(r, g, b, size = 14) {
+  const crcTable = new Uint32Array(256)
+  for (let n = 0; n < 256; n += 1) {
+    let c = n
+    for (let k = 0; k < 8; k += 1) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1)
+    crcTable[n] = c >>> 0
+  }
+  const crc32 = (buf) => {
+    let c = 0xffffffff
+    for (let i = 0; i < buf.length; i += 1) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8)
+    return (c ^ 0xffffffff) >>> 0
+  }
+  const chunk = (type, data) => {
+    const out = Buffer.alloc(8 + data.length + 4)
+    out.writeUInt32BE(data.length, 0)
+    out.write(type, 4, 4, 'ascii')
+    data.copy(out, 8)
+    out.writeUInt32BE(crc32(out.subarray(4, 8 + data.length)), 8 + data.length)
+    return out
+  }
+  const raw = Buffer.alloc(size * (1 + size * 4))
+  const cx = (size - 1) / 2
+  const cy = (size - 1) / 2
+  const rad = size * 0.38
+  for (let y = 0; y < size; y += 1) {
+    const rowOff = y * (1 + size * 4)
+    raw[rowOff] = 0
+    for (let x = 0; x < size; x += 1) {
+      const dist = Math.hypot(x - cx, y - cy)
+      const off = rowOff + 1 + x * 4
+      if (dist <= rad) {
+        raw[off] = r; raw[off + 1] = g; raw[off + 2] = b; raw[off + 3] = 255
+      }
+    }
+  }
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(size, 0)
+  ihdr.writeUInt32BE(size, 4)
+  ihdr[8] = 8; ihdr[9] = 6; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+  return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))])
+}
+
+function showDesktopNotification(decision) {
+  if (!decision?.send || !Notification.isSupported()) return false
+  try {
+    const notif = new Notification({
+      title: decision.title,
+      body: decision.body,
+      silent: Boolean(decision.silent),
+      ...(decision.urgency === 'critical' ? { urgency: 'critical' } : {}),
+    })
+    notif.on('click', () => {
+      showMainWindow()
+      if (mainWindow && !mainWindow.isDestroyed() && decision.navigate) {
+        mainWindow.webContents.send('app:navigate', decision.navigate)
+      }
+    })
+    notif.show()
+    return true
+  } catch {
+    return false
+  }
+}
+
+function readMemoriesForSnapshot(entry) {
+  const out = {}
+  const contacts = entry?.storage?.get?.()?.contacts || []
+  for (const c of contacts) {
+    if (!c?.name) continue
+    try {
+      const mem = entry.ai?.getContactMemory?.(c)
+      if (mem) out[c.name] = mem
+    } catch {}
+  }
+  return out
+}
+
+function emitAccountEvent(accountId, type, payload) {
+  const evt = { type, payload, accountId }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('douyin:event', evt)
+  }
+  if (accountId === activeAccount) refreshTrayMenu()
+  notifyAutomationEvent(evt, accountId)
+}
+
+function getCurrentTrayModel() {
+  const entry = getActiveServices()
+  const state = entry?.storage?.get?.() || {}
+  const memoryByName = readMemoriesForSnapshot(entry)
+  const snapshot = computeGlobalStateSnapshot(state, { memoryByName })
+  return buildTrayMenuModel({ snapshot, state })
+}
+
+function refreshTrayMenu() {
+  try {
+    latestTrayMenuModel = getCurrentTrayModel()
+  } catch {
+    latestTrayMenuModel = buildTrayMenuModel({ state: {} })
+  }
+  if (isTrialMode || !tray) return latestTrayMenuModel
+  try {
+    const model = latestTrayMenuModel
+    const alertIcon = model.isAbnormal ? nativeImage.createFromBuffer(buildSolidDotPng(220, 38, 38, 14)) : null
+    const baseTrayIcon = imageOrFallback('tray-icon.png', 'app-icon.png')
+    const trayImg = model.isAbnormal && alertIcon && !alertIcon.isEmpty()
+      ? alertIcon.resize({ width: 16, height: 16 })
+      : (baseTrayIcon.isEmpty() ? nativeImage.createEmpty() : baseTrayIcon.resize({ width: 16, height: 16 }))
+    tray.setImage(trayImg)
+    tray.setToolTip(model.tooltip)
+    tray.setContextMenu(Menu.buildFromTemplate([
+      {
+        label: model.items[0].label,
+        enabled: false,
+        ...(alertIcon && !alertIcon.isEmpty() ? { icon: alertIcon } : {}),
+      },
+      { label: model.items[1].label, click: () => showMainWindow() },
+      {
+        label: model.items[2].label,
+        click: () => {
+          const entry = getActiveServices()
+          if (!entry) return
+          const cur = entry.storage.get()
+          const nextPaused = !cur.automation?.paused
+          const next = entry.storage.update({ automation: { ...cur.automation, paused: nextPaused } })
+          entry.storage.addLog?.({
+            type: nextPaused ? 'global_paused' : 'global_resumed',
+            message: nextPaused ? '托盘菜单已触发全局总停' : '托盘菜单已恢复运行',
+            detail: { operator: 'tray', paused: nextPaused },
+          })
+          emitAccountEvent(activeAccount, 'state_sync', { state: next })
+        },
+      },
+      {
+        label: model.items[3].label,
+        click: () => {
+          const entry = getActiveServices()
+          if (!entry) return
+          const cur = entry.storage.get()
+          const nextAutoReply = !cur.automation?.autoReply
+          const next = entry.storage.update({ automation: { ...cur.automation, autoReply: nextAutoReply } })
+          if (!isTrialMode && nextAutoReply) entry.douyin?.startWorker?.()
+          emitAccountEvent(activeAccount, 'state_sync', { state: next })
+        },
+      },
+      { type: 'separator' },
+      { label: model.items[5].label, click: () => { isQuitting = true; app.quit() } },
+    ]))
+  } catch {}
+  return latestTrayMenuModel
+}
+
+// 桌面通知：按"产生事件的账号"自己的通知设置过滤，受 quietHours 与 30 分钟同类合并窗约束
 function notifyAutomationEvent(event, accountId = activeAccount) {
   const svc = accountId ? services.get(accountId) : null
-  const settings = svc?.storage?.get()?.settings || {}
-  if (!settings.desktopNotifications || !Notification.isSupported() || event?.type !== 'log') return
+  const state = svc?.storage?.get() || {}
+  const settings = state.settings || {}
+  if (settings.desktopNotifications === false || !Notification.isSupported() || !event) return
+
+  const now = Date.now()
+  if (event.type === 'drafts') {
+    const list = Array.isArray(event.payload?.drafts) ? event.payload.drafts : []
+    const prevSet = knownDraftIdsByAccount.get(accountId) || new Set()
+    const added = list.filter((d) => d && !prevSet.has(String(d.id)))
+    knownDraftIdsByAccount.set(accountId, new Set(list.map((d) => String(d?.id))))
+    if (added.length) {
+      const dec = notificationCoordinator.evaluate({ kind: 'new_draft', items: added, settings, now })
+      showDesktopNotification(dec)
+    }
+    return
+  }
+
+  if (event.type === 'budget_updated') {
+    const snap = event.payload?.snapshot || {}
+    if (Number(snap.budgetLevel || 0) >= 100 && snap.gateMode !== 'shadow') {
+      const dec = notificationCoordinator.evaluate({ kind: 'budget_100', settings, now })
+      showDesktopNotification(dec)
+    }
+    return
+  }
+
+  if (event.type === 'send_recorded') {
+    const snap = computeGlobalStateSnapshot(state, { now })
+    if (snap.stateSet?.quota_passive_capped) {
+      const dec = notificationCoordinator.evaluate({ kind: 'quota_passive_100', settings, now })
+      showDesktopNotification(dec)
+    }
+    return
+  }
+
+  if (event.type !== 'log') return
   const type = String(event.payload?.type || '')
+  if (type === 'contact_emotion_breaker_triggered') {
+    const contactName = String(event.payload?.detail?.name || '')
+    const reason = String(event.payload?.detail?.reason || event.payload?.message || '')
+    const dec = notificationCoordinator.evaluate({ kind: 'emotion_breaker', contactName, reason, settings, now })
+    showDesktopNotification(dec)
+    return
+  }
+
+  if (isInQuietHours(settings, now)) return
+
   if (type === 'verification_required' || type === 'verification_cleared') {
-    new Notification({
+    showDesktopNotification({
+      send: true,
       title: type === 'verification_required' ? '抖音回复助手需要人工验证' : '抖音回复助手验证已通过',
       body: event.payload?.message || (type === 'verification_required' ? '请在登录窗口完成安全验证，自动回复已暂停' : '自动回复已恢复'),
       silent: false,
-    }).show()
+      urgency: type === 'verification_required' ? 'critical' : 'normal',
+      navigate: { section: 'overview' },
+    })
     return
   }
   const failed = /fail|error/i.test(type)
   const succeeded = /sent|success|answered/i.test(type)
   if ((failed && settings.notifyOnFailure === false) || (succeeded && settings.notifyOnSuccess === false)) return
   if (!failed && !succeeded) return
-  new Notification({
+  showDesktopNotification({
+    send: true,
     title: failed ? '抖音回复助手任务失败' : '抖音回复助手任务完成',
     body: event.payload?.message || (failed ? '请打开抖音回复助手查看失败原因' : '任务已执行完成'),
     silent: !settings.soundNotifications,
-  }).show()
+    navigate: { section: 'logs' },
+  })
 }
 
 function createTray() {
+  latestTrayMenuModel = getCurrentTrayModel()
+  if (isTrialMode) return
   try {
     const icon = imageOrFallback('tray-icon.png', 'app-icon.png')
     const resized = icon.isEmpty() ? nativeImage.createEmpty() : icon.resize({ width: 16, height: 16 })
     tray = new Tray(resized)
-    tray.setToolTip('抖音回复助手')
-    tray.setContextMenu(Menu.buildFromTemplate([
-      { label: '显示抖音回复助手', click: () => showMainWindow() },
-      { type: 'separator' },
-      { label: '退出', click: () => { isQuitting = true; app.quit() } },
-    ]))
+    refreshTrayMenu()
     tray.on('click', () => showMainWindow())
     tray.on('double-click', () => showMainWindow())
-    try {
-      fs.appendFileSync('D:\\续声\\boot.log', `[${new Date().toISOString()}] Tray created successfully (iconEmpty=${icon.isEmpty()})\n`)
-    } catch {}
+    appendBootLog(`[${new Date().toISOString()}] Tray created successfully (iconEmpty=${icon.isEmpty()})\n`)
   } catch (trayErr) {
-    try {
-      fs.appendFileSync('D:\\续声\\main-error.log', `[${new Date().toISOString()}] createTray error: ${trayErr?.stack || trayErr}\n`)
-    } catch {}
+    if (!isTrialMode) {
+      try {
+        fs.appendFileSync('D:\\续声\\main-error.log', `[${new Date().toISOString()}] createTray error: ${trayErr?.stack || trayErr}\n`)
+      } catch {}
+    }
   }
 }
 
@@ -264,6 +466,7 @@ ipcMain.handle('app:info', () => ({
   name: '抖音回复助手',
   version: app.getVersion(),
   platform: process.platform,
+  isTrial: isTrialMode,
 }))
 
 ipcMain.handle('app:check-update', async () => {
@@ -277,6 +480,11 @@ ipcMain.handle('app:check-update', async () => {
 ipcMain.handle('app:open-external', (_event, url) => {
   if (typeof url === 'string' && /^https?:\/\//i.test(url)) return shell.openExternal(url)
   return false
+})
+
+ipcMain.handle('app:copy-text', (_event, text) => {
+  clipboard.writeText(String(text || ''))
+  return { ok: true }
 })
 
 function getDouyinService() {
@@ -341,23 +549,63 @@ function makeSharedProvidersView(baseStorage) {
   }
 }
 
+function runDailyResetForAccount(accountId, { dateKey = '', now = Date.now() } = {}) {
+  const entry = services.get(accountId)
+  if (!entry) return null
+  const res = performDailyReset(entry.storage, entry.ai?.costGate, {
+    now,
+    dateKey,
+    emit: (ev) => emitAccountEvent(accountId, ev.type, ev.payload),
+  })
+  if (res?.reset && accountId === activeAccount) refreshTrayMenu()
+  return res
+}
+
+function runDailyResetAll({ dateKey = '', now = Date.now() } = {}) {
+  const results = []
+  for (const accountId of services.keys()) {
+    try {
+      results.push(runDailyResetForAccount(accountId, { dateKey, now }))
+    } catch {}
+  }
+  return results
+}
+
+function scheduleMidnightResetTimer() {
+  if (midnightResetTimer) {
+    clearTimeout(midnightResetTimer)
+    midnightResetTimer = null
+  }
+  const delayMs = computeNextMidnightDelayMs(Date.now())
+  midnightResetTimer = setTimeout(() => {
+    midnightResetTimer = null
+    runDailyResetAll()
+    scheduleMidnightResetTimer()
+  }, delayMs)
+}
+
 function startAccountServices(accountId) {
   if (services.has(accountId)) return services.get(accountId)
   const dir = path.join(accountRoot(), accountId)
   fs.mkdirSync(dir, { recursive: true })
   const wrappedStorage = makeSharedProvidersView(new JsonStorage(dir))
+  const initDrafts = wrappedStorage.get()?.pendingDrafts || []
+  knownDraftIdsByAccount.set(accountId, new Set(initDrafts.map((d) => String(d?.id))))
   const ai = new AiService(wrappedStorage)
+  ai.costGate?.onUsageRecorded?.(({ snapshot, costLedger }) => {
+    emitAccountEvent(accountId, 'budget_updated', { snapshot, costLedger })
+  })
   const entry = { storage: wrappedStorage, ai, douyin: null }
   entry.douyin = new DouyinService({
     storage: entry.storage,
     ai: entry.ai,
     partition: accountPartition(accountId),
+    onDailyRollover: (dateKey) => runDailyResetForAccount(accountId, { dateKey }),
     emit: (event) => {
-      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('douyin:event', { ...event, accountId })
-      notifyAutomationEvent(event, accountId)
+      emitAccountEvent(accountId, event.type, event.payload)
     },
   })
-  entry.douyin.startWorker()
+  if (!isTrialMode) entry.douyin.startWorker()
   services.set(accountId, entry)
   return entry
 }
@@ -413,14 +661,20 @@ function listAccounts() {
   }
 }
 
+function trialGuardDouyin(actionLabel) {
+  if (isTrialMode) {
+    throw new Error(`试运行隔离模式未连接抖音账号，无法执行「${actionLabel}」`)
+  }
+}
+
 // ---- IPC ----
-ipcMain.handle('douyin:open-login', () => getDouyinService().openLogin())
-ipcMain.handle('douyin:status', () => getDouyinService().getStatus())
-ipcMain.handle('douyin:logout', () => getDouyinService().logout())
-ipcMain.handle('douyin:sync-contacts', () => getDouyinService().syncContacts())
-ipcMain.handle('douyin:learn-contact', (_event, name) => getDouyinService().learnConversation(name))
-ipcMain.handle('douyin:send-message', (_event, { name, text }) => getDouyinService().sendMessage(name, text))
-ipcMain.handle('douyin:send-task', (_event, { name, task }) => getDouyinService().sendTask(name, task))
+ipcMain.handle('douyin:open-login', () => { trialGuardDouyin('打开抖音登录窗口'); return getDouyinService().openLogin() })
+ipcMain.handle('douyin:status', () => (isTrialMode ? { connected: false, trial: true } : getDouyinService().getStatus()))
+ipcMain.handle('douyin:logout', () => { trialGuardDouyin('退出抖音登录'); return getDouyinService().logout() })
+ipcMain.handle('douyin:sync-contacts', () => { trialGuardDouyin('同步联系人'); return getDouyinService().syncContacts() })
+ipcMain.handle('douyin:learn-contact', (_event, name) => { trialGuardDouyin('学习聊天记录'); return getDouyinService().learnConversation(name) })
+ipcMain.handle('douyin:send-message', (_event, { name, text }) => { trialGuardDouyin('发送消息'); return getDouyinService().sendMessage(name, text) })
+ipcMain.handle('douyin:send-task', () => ({ ok: false, error: '晨间播报/定时问候功能已永久下线' }))
 
 ipcMain.handle('accounts:list', () => listAccounts())
 ipcMain.handle('accounts:add', () => {
@@ -439,6 +693,7 @@ ipcMain.handle('accounts:switch', (_event, accountId) => {
   index.active = accountId
   writeAccountIndex(index)
   activateAccount(accountId)
+  refreshTrayMenu()
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('account:changed', { active: accountId })
   return { ok: true, active: accountId, state: getActiveStorage().get() }
 })
@@ -465,18 +720,12 @@ ipcMain.handle('automation:update', (_event, config) => {
   const next = entry.storage.update(config || {})
   if (config?.settings) {
     applySystemSettings(next.settings)
-    if (Object.prototype.hasOwnProperty.call(config.settings, 'weatherCity')) {
-      const city = String(config.settings.weatherCity || '').trim()
-      setGlobalWeatherCity(city)
-      clearWeatherCache()
-      for (const [id, s] of services.entries()) {
-        if (s?.storage && s !== entry) {
-          s.storage.update({ settings: { weatherCity: city } })
-        }
-      }
-    }
   }
-  entry.douyin?.startWorker()
+  if (config?.appearance && mainWindow && !mainWindow.isDestroyed()) {
+    try { mainWindow.setBackgroundColor(resolveWindowBgColor()) } catch {}
+  }
+  if (!isTrialMode) entry.douyin?.startWorker()
+  emitAccountEvent(activeAccount, 'state_sync', { state: next })
   return { ok: true, state: next }
 })
 
@@ -544,35 +793,21 @@ function registerAiHandlers() {
       historyCount: trained?.learning?.messages?.length || 0,
     }
   }))
-  // AI 拟一条"今日播报"问候（预览，不发送）：抓取天气/热点 → 续火花文案链路。
-  // 供任务页预览与对话理解基准（spark-sim）驱动。
-  ipcMain.handle('ai:draft-spark', guarded(async (payload) => {
-    const entry = getActiveServices()
-    if (!entry) throw new Error('本机配置尚未加载，请重启抖音回复助手')
-    const name = String(payload?.name || '').trim()
-    if (!name) throw new Error('缺少联系人名称')
-    const state = entry.storage.get()
-    const contact = (state.contacts || []).find((c) => c.name === name) || { id: name, name, profile: {}, learning: { messages: payload?.history || [], facts: [], topicLog: [], mediaLog: [] } }
-    if (Array.isArray(payload?.history) && contact.learning) contact.learning.messages = payload.history
-    let weather = ''
-    let hotTopic = ''
-    try { await fetchHotTopicsCached() } catch { /* 抓取失败则热点段落自动跳过 */ }
-    try { weather = await fetchWeatherContext(entry.storage) } catch { weather = '' }
-    try { hotTopic = hotTopicForSparkCached() } catch { hotTopic = '' }
-    const result = await entry.ai.draftSparkMessage({ contact, task: payload?.task || {}, weather, hotTopic })
-    return { ...result, weatherUsed: weather, hotTopicUsed: hotTopic }
+  // 晨间播报/天气播报入口已永久下线并封死
+  ipcMain.handle('ai:draft-spark', guarded(async () => {
+    throw new Error('晨间播报/定时问候功能已永久下线')
   }))
-  ipcMain.handle('ai:get-weather', guarded(async (customCity) => {
-    const entry = getActiveServices()
-    const targetCity = typeof customCity === 'string' && customCity.trim() ? customCity.trim() : (entry?.storage?.get()?.settings?.weatherCity || '')
-    if (targetCity) setGlobalWeatherCity(targetCity)
-    clearWeatherCache()
-    const text = await fetchWeatherContext(entry?.storage, targetCity)
-    return { ok: true, success: true, text, city: targetCity }
+  ipcMain.handle('ai:get-weather', guarded(async () => {
+    throw new Error('晨间播报天气功能已永久下线')
   }))
   ipcMain.handle('ai:get-skills', guarded(() => ({ ok: true, skills: getActiveStorage().get().aiSkills || [] })))
   ipcMain.handle('ai:save-skills', guarded((skills) => getActiveServices().ai.saveSkills(skills)))
   ipcMain.handle('ai:import-skills', guarded((rawText) => getActiveServices().ai.importSkills(rawText)))
+  ipcMain.handle('ai:get-cost-snapshot', guarded((payload = {}) => {
+    const entry = getActiveServices()
+    if (!entry) throw new Error('本机配置尚未加载')
+    return { ok: true, snapshot: entry.ai.costGate.getSnapshot(payload || {}) }
+  }))
   ipcMain.handle('ai:clear-learning', guarded((name) => {
     if (typeof name !== 'string' || !name) throw new Error('缺少联系人名称')
     const entry = getActiveServices()
@@ -588,10 +823,232 @@ function registerAiHandlers() {
   }))
 }
 
+function registerMemoryAndHookHandlers() {
+  const guarded = (handler) => async (_event, payload) => {
+    try {
+      return await handler(payload)
+    } catch (error) {
+      return { ok: false, error: error.message }
+    }
+  }
+  ipcMain.handle('memory:get', guarded((name) => {
+    const entry = getActiveServices()
+    if (!entry) throw new Error('本机配置尚未加载')
+    const contact = (entry.storage.get().contacts || []).find((c) => c.name === name) || name
+    const memory = entry.ai.getContactMemory(contact)
+    return { ok: true, memory }
+  }))
+  ipcMain.handle('memory:release-breaker', guarded(({ name, unfreezeDrafts = true } = {}) => {
+    const entry = getActiveServices()
+    if (!entry) throw new Error('本机配置尚未加载')
+    const contact = (entry.storage.get().contacts || []).find((c) => c.name === name) || name
+    const memory = entry.ai.releaseEmotionBreaker(contact, { operator: 'manual', unfreezeDrafts })
+    const nextState = entry.storage.get()
+    emitAccountEvent(activeAccount, 'state_sync', { state: nextState, memoryUpdated: { name, memory } })
+    return { ok: true, memory, state: nextState }
+  }))
+  ipcMain.handle('memory:set-tier', guarded(({ name, tier, lock } = {}) => {
+    const entry = getActiveServices()
+    if (!entry) throw new Error('本机配置尚未加载')
+    const contact = (entry.storage.get().contacts || []).find((c) => c.name === name) || name
+    const memory = entry.ai.setRelationshipTier(contact, tier, { lock })
+    if (memory && memory.tierSuggestion) {
+      entry.ai.memory.dismissTierSuggestion(contact)
+    }
+    entry.storage.addLog?.({
+      type: 'relationship_tier_changed',
+      message: `已手动将 ${name} 的关系档位调整为 ${tier}`,
+      detail: { name, tier, lock },
+    })
+    const nextMemory = entry.ai.getContactMemory(contact)
+    const nextState = entry.storage.get()
+    emitAccountEvent(activeAccount, 'state_sync', { state: nextState, memoryUpdated: { name, memory: nextMemory } })
+    return { ok: true, memory: nextMemory, state: nextState }
+  }))
+  ipcMain.handle('memory:lock-tier', guarded(({ name, locked } = {}) => {
+    const entry = getActiveServices()
+    if (!entry) throw new Error('本机配置尚未加载')
+    const contact = (entry.storage.get().contacts || []).find((c) => c.name === name) || name
+    const memory = entry.ai.lockRelationshipTier(contact, Boolean(locked))
+    entry.storage.addLog?.({
+      type: 'relationship_tier_locked',
+      message: `${locked ? '已锁定' : '已解锁'} ${name} 的关系档位`,
+      detail: { name, locked: Boolean(locked) },
+    })
+    const nextState = entry.storage.get()
+    emitAccountEvent(activeAccount, 'state_sync', { state: nextState, memoryUpdated: { name, memory } })
+    return { ok: true, memory, state: nextState }
+  }))
+  ipcMain.handle('memory:delete-fact', guarded(({ name, listName = 'facts', index = -1, text = '' } = {}) => {
+    const entry = getActiveServices()
+    if (!entry) throw new Error('本机配置尚未加载')
+    const state = entry.storage.get()
+    const contact = (state.contacts || []).find((c) => c.name === name) || name
+    let memory = entry.ai.getContactMemory(contact)
+    if (listName === 'topicLog' || listName === 'mediaLog') {
+      const contacts = (state.contacts || []).map((c) => {
+        if (c.name !== name) return c
+        const learning = { ...(c.learning || {}) }
+        const arr = Array.isArray(learning[listName]) ? learning[listName] : []
+        learning[listName] = arr.filter((_item, idx) => idx !== index)
+        return { ...c, learning }
+      })
+      entry.storage.update({ contacts })
+    } else {
+      memory = entry.ai.memory.deleteFact(contact, { listName, index, text })
+    }
+    return { ok: true, memory, state: entry.storage.get() }
+  }))
+  ipcMain.handle('memory:clear', guarded((name) => {
+    const entry = getActiveServices()
+    if (!entry) throw new Error('本机配置尚未加载')
+    entry.ai.clearContactMemory(name)
+    const state = entry.storage.get()
+    const contacts = (state.contacts || []).map((c) => {
+      if (c.name !== name || !c.learning) return c
+      return { ...c, learning: { ...c.learning, facts: [], topicLog: [], mediaLog: [] } }
+    })
+    entry.storage.update({ contacts })
+    return { ok: true, memory: entry.ai.getContactMemory(name), state: entry.storage.get() }
+  }))
+  ipcMain.handle('memory:dismiss-tier-suggestion', guarded((name) => {
+    const entry = getActiveServices()
+    if (!entry) throw new Error('本机配置尚未加载')
+    const memory = entry.ai.memory.dismissTierSuggestion(name)
+    return { ok: true, memory }
+  }))
+
+  ipcMain.handle('hooks:dismiss', guarded((payload = {}) => {
+    const entry = getActiveServices()
+    if (!entry) throw new Error('本机配置尚未加载')
+    const res = recordDismissedHook(entry.storage.get(), payload)
+    const afterDismiss = entry.storage.update(res.patch)
+    // 代理口径：草稿箱点击「忽略钩子」同时作为 false_positive 计入主动触达质量保险丝
+    const fuse = recordOutcome(afterDismiss, 'false_positive')
+    entry.storage.update(fuse.patch)
+    entry.storage.addLog?.({
+      type: 'proactive_hook_dismissed',
+      message: `已忽略 ${res.entry.contactName} 的搭话钩子（30 天抑制）`,
+      detail: { name: res.entry.contactName, hookKey: res.entry.hookKey, hookCategory: res.entry.hookCategory, consecutiveDismisses: res.consecutiveDismisses },
+    })
+    if (res.cooldownTriggered) {
+      entry.storage.addLog?.({
+        type: 'proactive_cooldown_triggered',
+        message: `${res.entry.contactName} 连续忽略满 3 次，已自动附加 7 天降频冷却`,
+        detail: { name: res.entry.contactName },
+      })
+    }
+    if (fuse.locked) {
+      entry.storage.addLog?.({
+        type: 'proactive_quality_fuse_locked',
+        message: `主动触达质量保险丝触发锁死（${fuse.lockReason}）`,
+        detail: { lockReason: fuse.lockReason, fpCount: fuse.fpCount, fabCount: fuse.fabCount },
+      })
+    }
+    const afterState = entry.storage.get()
+    emitAccountEvent(activeAccount, 'state_sync', { state: afterState })
+    return { ok: true, ...res, qualityFuseLocked: fuse.locked, state: afterState }
+  }))
+  ipcMain.handle('hooks:mark-used', guarded((payload = {}) => {
+    const entry = getActiveServices()
+    if (!entry) throw new Error('本机配置尚未加载')
+    const contactName = String(payload.contactName || payload.name || '').trim()
+    const res = markHookUsed(entry.storage.get(), { contactName, draftId: payload.draftId })
+    entry.storage.update(res.patch)
+    entry.storage.addLog?.({
+      type: 'proactive_hook_used',
+      message: `已发出给 ${contactName} 的搭话文案（触发 7 天同联系人冷却）`,
+      detail: { name: contactName, cooldownUntil: res.cooldownUntil },
+    })
+    const afterState = entry.storage.get()
+    emitAccountEvent(activeAccount, 'state_sync', { state: afterState })
+    return { ok: true, ...res, state: afterState }
+  }))
+  ipcMain.handle('hooks:save-draft-edit', guarded(({ id, text, copied = false } = {}) => {
+    const entry = getActiveServices()
+    if (!entry) throw new Error('本机配置尚未加载')
+    const state = entry.storage.get()
+    const nowIso = new Date().toISOString()
+    const pendingDrafts = (state.pendingDrafts || []).map((d) => {
+      if (String(d.id) !== String(id)) return d
+      const next = { ...d }
+      if (typeof text === 'string' && text !== d.text) {
+        if (!next.originalText) next.originalText = d.text || ''
+        next.text = text
+        next.editedAt = nowIso
+      }
+      if (copied) next.copiedAt = nowIso
+      return next
+    })
+    const nextState = entry.storage.update({ pendingDrafts })
+    return { ok: true, state: nextState }
+  }))
+  ipcMain.handle('hooks:sweep', guarded(() => {
+    const entry = getActiveServices()
+    if (!entry) throw new Error('本机配置尚未加载')
+    const cur = entry.storage.get()
+    const swept = sweepExpiredDismissedHooks(cur.dismissedHooks)
+    const state = swept.length !== (cur.dismissedHooks || []).length
+      ? entry.storage.update({ dismissedHooks: swept })
+      : cur
+    return { ok: true, count: swept.length, state }
+  }))
+
+  const proactiveHandlers = createProactiveHandlers({
+    getEntry: getActiveServices,
+    emitStateSync: (type, payload) => emitAccountEvent(activeAccount, type, payload),
+  })
+  ipcMain.handle('proactive:get-config', guarded(() => proactiveHandlers.getConfig()))
+  ipcMain.handle('proactive:set-enabled', guarded((payload) => proactiveHandlers.setEnabled(payload)))
+  ipcMain.handle('proactive:unlock', guarded(() => proactiveHandlers.unlock()))
+
+  if (isTrialMode) {
+    ipcMain.handle('trial:record-usage', guarded((payload = {}) => {
+      const entry = getActiveServices()
+      if (!entry?.ai?.costGate) throw new Error('costGate 未就绪')
+      const res = entry.ai.costGate.recordUsage({
+        model: payload.model || 'gemini-4-hydrogen',
+        module: payload.module || 'reply',
+        usage: payload.usage || { prompt: 100000, completion: 33333 },
+        cached: false,
+        now: payload.now || Date.now(),
+        meta: { trialTestEntry: true, ...(payload.meta || {}) },
+      })
+      return { ok: true, ...res, state: entry.storage.get() }
+    }))
+    ipcMain.handle('trial:simulate-daily-reset', guarded((payload = {}) => {
+      const entry = getActiveServices()
+      if (!entry) throw new Error('本机配置尚未加载')
+      const cur = entry.storage.get()
+      const yesterdayMs = Date.now() - 24 * 60 * 60 * 1000
+      const yesterdayKey = payload.prevDate || localIsoDateKey(yesterdayMs)
+      const prevLedger = cur.costLedger || {}
+      const prevPro = normalizeProactiveEngineState(cur.proactiveEngine)
+      const shiftedHistory = payload.shiftSendHistory
+        ? (cur.sendHistory || []).map((item) => ({ ...item, at: new Date(yesterdayMs).toISOString() }))
+        : cur.sendHistory
+      entry.storage.update({
+        sendHistory: shiftedHistory,
+        costLedger: { ...prevLedger, date: yesterdayKey },
+        dailyQuotaMeta: { date: yesterdayKey, lastResetAt: cur.dailyQuotaMeta?.lastResetAt || '' },
+        proactiveEngine: { ...prevPro, daily: { date: yesterdayKey, count: Number(prevPro.daily?.count || 0) } },
+      })
+      const res = runDailyResetForAccount(activeAccount, { dateKey: payload.nextDate || localIsoDateKey(Date.now()), now: Date.now() })
+      return { ok: true, ...res }
+    }))
+    ipcMain.handle('trial:set-window-size', guarded(({ width = 1280, height = 820 } = {}) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.setContentSize(Math.max(960, Number(width) || 1280), Math.max(640, Number(height) || 820))
+      }
+      return { ok: true }
+    }))
+  }
+}
+
 app.whenReady().then(() => {
-  try { fs.appendFileSync('D:\\续声\\boot.log', `[${new Date().toISOString()}] app.whenReady started\n`) } catch {}
+  appendBootLog(`[${new Date().toISOString()}] app.whenReady started\n`)
   if (!hasSingleInstanceLock) return
-  if (process.platform === 'win32') {
+  if (process.platform === 'win32' && !isTrialMode) {
     app.setAppUserModelId('douyin-reply-assistant.desktop')
     ownsBytedanceProtocol = app.setAsDefaultProtocolClient(BYTEDANCE_PROTOCOL)
   }
@@ -610,59 +1067,54 @@ app.whenReady().then(() => {
     writeAccountIndex(index)
   }
   providersStore = new SharedProvidersStore(app.getPath('userData'))
-  try { fs.appendFileSync('D:\\续声\\boot.log', `[${new Date().toISOString()}] starting account services, accounts=${index.list.map(i=>i.id).join(',')}\n`) } catch {}
+  appendBootLog(`[${new Date().toISOString()}] starting account services, accounts=${index.list.map(i=>i.id).join(',')}\n`)
   for (const item of index.list) startAccountServices(item.id)
   activeAccount = (index.active && services.has(index.active)) ? index.active : (index.list[0]?.id || null)
 
-  // 跨账号同步天气城市配置（保证本机全局生效）
-  let globalCity = ''
-  for (const item of index.list) {
-    const sCity = services.get(item.id)?.storage?.get()?.settings?.weatherCity
-    if (sCity && !globalCity) globalCity = sCity
-  }
-  if (globalCity) {
-    setGlobalWeatherCity(globalCity)
-    for (const [id, s] of services.entries()) {
-      if (s?.storage && !s.storage.get()?.settings?.weatherCity) {
-        s.storage.update({ settings: { weatherCity: globalCity } })
-      }
-    }
-  }
-
   getActiveStorage()?.addLog?.({ type: 'app_boot', message: `抖音回复助手 v${app.getVersion()} 已启动`, detail: { version: app.getVersion() } })
   registerAiHandlers()
-  try { fs.appendFileSync('D:\\续声\\boot.log', `[${new Date().toISOString()}] creating window and tray\n`) } catch {}
+  registerMemoryAndHookHandlers()
+  nativeTheme.on('updated', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      try { mainWindow.setBackgroundColor(resolveWindowBgColor()) } catch {}
+      mainWindow.webContents.send('theme:native-changed', { shouldUseDarkColors: nativeTheme.shouldUseDarkColors })
+    }
+  })
+  appendBootLog(`[${new Date().toISOString()}] creating window and tray\n`)
   createWindow()
   createTray()
-  try { fs.appendFileSync('D:\\续声\\boot.log', `[${new Date().toISOString()}] window and tray created, windows=${BrowserWindow.getAllWindows().length}\n`) } catch {}
+  appendBootLog(`[${new Date().toISOString()}] window and tray created, windows=${BrowserWindow.getAllWindows().length}\n`)
 
-  // 开启心跳日志
-  setInterval(() => {
-    try {
-      fs.appendFileSync('D:\\续声\\boot.log', `[${new Date().toISOString()}] HEARTBEAT pid=${process.pid} windows=${BrowserWindow.getAllWindows().length}\n`)
-    } catch {}
-  }, 2000)
+  // 开启心跳日志（试运行跳过高频写盘）
+  if (!isTrialMode) {
+    setInterval(() => {
+      appendBootLog(`[${new Date().toISOString()}] HEARTBEAT pid=${process.pid} windows=${BrowserWindow.getAllWindows().length}\n`)
+    }, 2000)
+  }
 
   // 定时执行轻量工作集修剪（启动 30 秒后首跑，之后每 15 分钟一次，配合 global.gc 保持低内存常驻）
   setTimeout(trimAppWorkingSet, 30000)
   setInterval(trimAppWorkingSet, 15 * 60 * 1000)
+  // 启动时执行一次幂等跨日检查，并挂「距次日 00:00:02」一次性定时器（与 worker 每轮 localDateKey 双保险）
+  runDailyResetAll()
+  scheduleMidnightResetTimer()
   app.on('activate', () => {
     showMainWindow()
   })
 })
 
 app.on('window-all-closed', () => {
-  try {
-    fs.appendFileSync('D:\\续声\\boot.log', `[${new Date().toISOString()}] app window-all-closed (isQuitting=${isQuitting}, windows=${BrowserWindow.getAllWindows().length})\n`)
-  } catch {}
-  if (isQuitting) app.quit()
+  appendBootLog(`[${new Date().toISOString()}] app window-all-closed (isQuitting=${isQuitting}, windows=${BrowserWindow.getAllWindows().length})\n`)
+  if (isQuitting || isTrialMode) app.quit()
 })
 
 app.on('before-quit', async () => {
-  try {
-    fs.appendFileSync('D:\\续声\\boot.log', `[${new Date().toISOString()}] app before-quit (isQuitting=${isQuitting})\n`)
-  } catch {}
+  appendBootLog(`[${new Date().toISOString()}] app before-quit (isQuitting=${isQuitting})\n`)
   isQuitting = true
+  if (midnightResetTimer) {
+    clearTimeout(midnightResetTimer)
+    midnightResetTimer = null
+  }
   for (const entry of services.values()) {
     try { await entry.douyin?.destroy() } catch { /* ignore quit-time errors */ }
   }

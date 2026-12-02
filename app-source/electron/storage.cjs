@@ -1,5 +1,8 @@
 const fs = require('node:fs')
 const path = require('node:path')
+const { sweepExpiredDismissedHooks } = require('./hook-suppression.cjs')
+const { emptyCostLedger } = require('./cost-gate.cjs')
+const { emptyProactiveEngineState, normalizeProactiveEngineState, DEFAULT_PROACTIVE_SETTINGS } = require('./proactive-engine.cjs')
 
 // v2 数据模型。相对 v0.7.x 的变化：
 // - 移除：话题库(topicPool)、话题代问(inquiries)、视频分享(videoShare)、远程面板配置、
@@ -15,7 +18,14 @@ const defaults = {
   logs: [],
   sendHistory: [],
   pendingDrafts: [],
+  dismissedHooks: [],
+  proactiveCooldowns: {},
+  proactiveDismissStreaks: {},
   proactiveState: { date: '', sentToday: 0, lastSentAt: 0, sentContacts: [] },
+  proactiveEngine: emptyProactiveEngineState(),
+  costLedger: emptyCostLedger(),
+  dailyQuotaMeta: { date: '', lastResetAt: '' },
+  yesterdaySummary: null,
   lastSeenPairs: [],
   lastSentPairs: [],
   appearance: { theme: 'auto', defaultTone: '' },
@@ -29,11 +39,18 @@ const defaults = {
     multiCandidateReply: false,
     // 双消息（允许而非必须）：每次回复按此概率补一条更短的随口话；0 = 关闭
     twoMessageChance: 0.35,
-    // 续火花"今日播报"天气城市（留空按 IP 自动定位）
-    weatherCity: '',
     saveLogs: true, logRetention: '30', showAiModelLabel: true, aiReplyDraftOnly: false, failoverEnabled: true,
     longTermMemory: true,
+    defaultReplyMode: 'economy',
+    analysisModel: 'gemini-3.8-flash',
+    costGateMode: 'enforced',
+    monthlyBudgetUsd: 5,
+    dailyBudgetUsd: 0.2,
+    shadowHardCapUsd: 15,
+    proactiveLocked: false,
+    proactiveLockReason: '',
     proactiveChat: { enabled: false, maxPerDay: 2, windowStart: '10:00', windowEnd: '22:00', minIntervalMinutes: 180, sendToDraft: false },
+    proactive: { ...DEFAULT_PROACTIVE_SETTINGS },
   },
 }
 
@@ -44,6 +61,9 @@ function normalizeContact(contact) {
   if (!contact || typeof contact !== 'object' || !contact.name) return null
   const profile = { ...(contact.profile || {}) }
   delete profile.videoShare
+  if (profile.modeOverride !== 'economy' && profile.modeOverride !== 'full') {
+    delete profile.modeOverride
+  }
   const learning = { ...(contact.learning || {}) }
   return {
     ...contact,
@@ -116,6 +136,7 @@ function migrateLegacy(input) {
   }
   const contacts = (Array.isArray(saved.contacts) ? saved.contacts : []).map(normalizeContact).filter(Boolean)
   const savedSettings = saved.settings || {}
+  const { weatherCity: _removedWeatherCity, simulatedBudgetLevel: _removedSimulatedBudgetLevel, ...cleanSettings } = savedSettings
   return {
     ...structuredClone(defaults),
     contacts,
@@ -124,17 +145,28 @@ function migrateLegacy(input) {
     logs: (Array.isArray(saved.logs) ? saved.logs : []).slice(0, 200).map(cleanLegacyLogEntry),
     sendHistory: Array.isArray(saved.sendHistory) ? saved.sendHistory : [],
     pendingDrafts: Array.isArray(saved.pendingDrafts) ? saved.pendingDrafts.slice(0, 50) : [],
+    dismissedHooks: sweepExpiredDismissedHooks(Array.isArray(saved.dismissedHooks) ? saved.dismissedHooks : []),
+    proactiveCooldowns: isPlainObject(saved.proactiveCooldowns) ? saved.proactiveCooldowns : {},
+    proactiveDismissStreaks: isPlainObject(saved.proactiveDismissStreaks) ? saved.proactiveDismissStreaks : {},
     proactiveState: saved.proactiveState && typeof saved.proactiveState === 'object' ? saved.proactiveState : structuredClone(defaults.proactiveState),
+    proactiveEngine: normalizeProactiveEngineState(saved.proactiveEngine),
+    costLedger: isPlainObject(saved.costLedger) ? { ...emptyCostLedger(), ...saved.costLedger } : emptyCostLedger(),
+    dailyQuotaMeta: isPlainObject(saved.dailyQuotaMeta) ? { date: String(saved.dailyQuotaMeta.date || ''), lastResetAt: String(saved.dailyQuotaMeta.lastResetAt || '') } : { date: '', lastResetAt: '' },
+    yesterdaySummary: isPlainObject(saved.yesterdaySummary) ? { ...saved.yesterdaySummary } : null,
     lastSeenPairs: Array.isArray(saved.lastSeenPairs) ? saved.lastSeenPairs : [],
     lastSentPairs: Array.isArray(saved.lastSentPairs) ? saved.lastSentPairs : [],
     appearance,
     automation,
     settings: {
       ...defaults.settings,
-      ...savedSettings,
+      ...cleanSettings,
       proactiveChat: {
         ...defaults.settings.proactiveChat,
-        ...(savedSettings.proactiveChat || {}),
+        ...(cleanSettings.proactiveChat || {}),
+      },
+      proactive: {
+        ...defaults.settings.proactive,
+        ...(isPlainObject(cleanSettings.proactive) ? cleanSettings.proactive : {}),
       },
     },
   }
@@ -179,6 +211,9 @@ class JsonStorage {
 
   update(patch) {
     this.state = deepMerge(this.state, patch || {})
+    if (Array.isArray(this.state.pendingDrafts) && this.state.pendingDrafts.length > 50) {
+      this.state.pendingDrafts = this.state.pendingDrafts.slice(0, 50)
+    }
     const tempPath = `${this.filePath}.tmp`
     try {
       fs.mkdirSync(path.dirname(this.filePath), { recursive: true })

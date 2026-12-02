@@ -2,7 +2,7 @@
 const { test } = require('node:test')
 const assert = require('node:assert')
 require('./setup.cjs')
-const { AiService } = require('../electron/ai-service.cjs')
+const { AiService, isGreetingOrSimpleAck, isIllogicalFollowup } = require('../electron/ai-service.cjs')
 const { createMemoryStorage } = require('./setup.cjs')
 
 const PROVIDER = { name: '主力', model: 'test-model', baseUrl: 'https://api.test/v1', capabilities: ['vision'] }
@@ -532,4 +532,91 @@ test('今日播报截断自愈：首轮模型吐出半句时触发重写，写�
   assert.ok(result.text.includes('照顾好自己'), `重试后应输出完整祝福：${result.text}`)
   assert.ok(!result.text.endsWith('还下着小'), '绝不发出半截残句')
 })
+
+test('防幻觉：isGreetingOrSimpleAck 与 isIllogicalFollowup 规则校验', () => {
+  assert.equal(isGreetingOrSimpleAck('[嗨]'), true)
+  assert.equal(isGreetingOrSimpleAck('早上好呀'), true)
+  assert.equal(isGreetingOrSimpleAck('在吗'), true)
+  assert.equal(isGreetingOrSimpleAck('好的'), true)
+  assert.equal(isGreetingOrSimpleAck('今天银川降温了你有空出来吗'), false)
+  assert.equal(isGreetingOrSimpleAck('分享[视频]'), false)
+
+  assert.equal(isIllogicalFollowup('太巧了吧', '[嗨]'), true)
+  assert.equal(isIllogicalFollowup('好巧啊', '早上好'), true)
+  assert.equal(isIllogicalFollowup('好巧啊', '我也在万达广场碰见你了'), false)
+  assert.equal(isIllogicalFollowup('真的绝了', '[嗨]'), false)
+})
+
+test('双消息防幻觉：打招呼类消息（[嗨]）即使配置了100%双发概率也绝不追发第二条', async () => {
+  const calls = []
+  const { ai, storage } = makeService({
+    responses: ['嗨呀，早呀'],
+    onCall: (record) => calls.push(record),
+  })
+  storage.update({ settings: { twoMessageChance: 1.0 } })
+  const result = await ai.draft({ contact: storage.get().contacts[0], incoming: '[嗨]' })
+  assert.equal(result.ok, true)
+  assert.equal(result.text, '嗨呀，早呀')
+  assert.equal(result.text2, '', '打招呼消息严禁追发第二条，text2必须为空')
+  assert.equal(calls.length, 1, '只调用一次主生成，不调用追发')
+})
+
+test('视频防幻觉：评论归纳必须绑定视频标题和文案作为第一基准', async () => {
+  const calls = []
+  const { ai, storage } = makeService({
+    responses: [
+      // 第一次：summarizeComments 调用返回摘要
+      '晒麦场上小孩撞三轮车哭闹，场面搞笑又让人心疼',
+      // 第二次：主回复生成
+      '笑死我了，这下撞结实了',
+    ],
+    onCall: (record) => calls.push(record),
+  })
+  storage.update({ settings: { twoMessageChance: 0 } })
+  const media = {
+    mediaKind: 'video',
+    videoPageTitle: '原声视频来一下...#小麦晾晒现场',
+    videoPageDescription: '晒麦子小孩撞三轮车',
+    videoComments: ['叫声听着都疼，赶紧断电啊', '太吓人了吧', '哈哈哈哈'],
+  }
+  const result = await ai.draft({ contact: makeContact(), incoming: '[视频]', videoFrames: media })
+  assert.equal(result.ok, true)
+  assert.equal(calls.length, 2)
+  const summaryCall = calls[0]
+  const summaryPrompt = JSON.stringify(summaryCall.messages)
+  assert.ok(summaryPrompt.includes('小麦晾晒现场'), '评论摘要 prompt 必须包含标题事实锚点')
+  assert.ok(summaryPrompt.includes('必须以【视频标题】和【视频文案】为第一事实依据'), '包含防幻觉铁律')
+})
+
+test('空白/低信息媒体隔离：无帧无评论的图集注入独立作品隔离提示，防止被上一轮旧游戏话题污染', async () => {
+  const calls = []
+  const { ai } = makeService({
+    responses: ['这个直接看懵了'],
+    onCall: (record) => calls.push(record),
+  })
+  const contact = makeContact({
+    learning: {
+      messages: [
+        { role: 'contact', text: '分享[视频]' },
+        { role: 'me', text: '里昂这战备感太帅了' },
+      ],
+      facts: [],
+      topicLog: [],
+      mediaLog: [],
+    },
+  })
+  const media = {
+    mediaKind: 'album',
+    videoPageTitle: '0-8惨败',
+    videoComments: [],
+    frames: [],
+  }
+  const result = await ai.draft({ contact, incoming: '分享[图集]', videoFrames: media })
+  assert.equal(result.ok, true)
+  const chatCall = calls[0]
+  const chatPrompt = JSON.stringify(chatCall.messages)
+  assert.ok(chatPrompt.includes('全新'), '必须注入隔离提示，防止旧话题污染')
+  assert.ok(chatPrompt.includes('严禁旧话题污染与反向喝彩'), '系统提示词包含严禁反向喝彩要求')
+})
+
 
