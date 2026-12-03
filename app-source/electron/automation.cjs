@@ -1182,18 +1182,23 @@ class DouyinService {
     if (!target || !this.storage?.get) return false
     const today = localDateKey(now)
     const state = this.storage.get() || {}
+    // 判据只认真实收发（2026-12-03 修复）：lastSeenPairs / lastSentPairs 的 at 都是整表批量
+    // 盖戳（前者在每轮轮询结束时全表刷新、后者在每次发送时全表刷新），不是逐条真实收发
+    // 时间，曾导致全部续火花任务被误判「当天已有往来」而跳过，禁止再用作判据。
+    // ① 我方发送：sendHistory 由 recordSuccessfulSend 在每次成功发送时逐条以真实时间写入。
     const hitHistory = (Array.isArray(state.sendHistory) ? state.sendHistory : []).some((entry) => (
       String(entry?.name || '').trim() === target && entry?.at && localDateKey(entry.at) === today
     ))
     if (hitHistory) return true
-    const hitSent = (Array.isArray(state.lastSentPairs) ? state.lastSentPairs : []).some((entry) => (
-      String(entry?.name || '').trim() === target && entry?.at && localDateKey(entry.at) === today
+    // ② 对方发来且被应用收集到的消息：recordConversationMessage 写入 contacts[].learning.messages，
+    //    每条带真实记录时间 at；只认 role=contact 且日期为今天者（无 at 的旧历史不算）。
+    const contact = (Array.isArray(state.contacts) ? state.contacts : [])
+      .find((c) => String(c?.name || '').trim() === target)
+    const messages = contact?.learning?.messages
+    const hitInbound = (Array.isArray(messages) ? messages : []).some((m) => (
+      m?.role === 'contact' && m?.at && localDateKey(m.at) === today
     ))
-    if (hitSent) return true
-    const hitSeen = (Array.isArray(state.lastSeenPairs) ? state.lastSeenPairs : []).some((entry) => (
-      String(entry?.name || '').trim() === target && entry?.at && localDateKey(entry.at) === today
-    ))
-    return hitSeen
+    return hitInbound
   }
 
   getContactForSpark(name) {
