@@ -32,7 +32,7 @@ const { CostGate, loadPricingConfig } = require('./cost-gate.cjs')
 const { WorkCacheStore, resolveWorkKey } = require('./work-cache.cjs')
 const { transcribeLocalAudio, findSherpaConfig, countEffectiveAsrChars } = require('./asr-engine.cjs')
 const { evaluateCommentConsensus, arbitrateVisualAndConsensus } = require('./comment-consensus.cjs')
-const { STRATEGY_TEXT, validateOpener, extractAnchorTokens } = require('./proactive-opener.cjs')
+const { OPENER_TYPES, BANNED_OPENERS, STRATEGY_TEXT, validateOpener, extractAnchorTokens } = require('./proactive-opener.cjs')
 const { hasDeferralPhrase, parseVetoResult } = require('./proactive-engine.cjs')
 const {
   TIERS,
@@ -3577,6 +3577,299 @@ ${topicsText}
       openerType: openerCheck.openerType,
       model: provider.model,
       provider: provider.name,
+      usage,
+    }
+  }
+
+  // 定时续火花短消息生成：仅引用已核实带 source_quote 的 facts、未完话题 topicLog 与最近对话片段，
+  // 走 replyPrimary 主 / flash 兜底，经 validateOpener 与防编造双保险校验后返回 { ok, text, anchors, ... }
+  async draftSparkTaskMessage({ contact = {}, now } = {}) {
+    const nowMs = Number.isFinite(Number(now)) ? Number(now) : Date.now()
+    const config = this.storage.get()
+    const providers = config.providers || []
+    if (!providers.length) return null
+
+    const contactMem = contact?.name ? this.memory.read(contact, { now: nowMs }) : null
+    if (
+      contactMem?.emotionBreaker?.active
+      || contactMem?.relationship_tier === 'blocked'
+      || contact?.profile?.handoff === true
+      || contact?.profile?.emotionBreaker?.active
+      || contact?.profile?.relationshipTier === 'blocked'
+      || contact?.emotionBreaker?.active
+      || contact?.memory?.emotionBreaker?.active
+      || contact?.memory?.relationship_tier === 'blocked'
+    ) {
+      return null
+    }
+
+    const strongPool = this.providerPool(providers).filter((p) => p && !isWeakTextModel(p) && !isRetiredVisionModel(p))
+    if (!strongPool.length) return null
+    const primaryModel = String(this.pricing?.roles?.replyPrimary || 'gemini-4-hydrogen').trim()
+    const backupModel = String(this.pricing?.roles?.replyBackup || 'gemini-3.8-flash').trim()
+    const orderedPool = [...strongPool].sort((a, b) => {
+      const rank = (p) => (p.model === primaryModel ? 0 : (p.model === backupModel ? 1 : 2))
+      return rank(a) - rank(b)
+    })
+
+    // 取材 1：已核实带 source_quote 的 facts
+    const verifiedFacts = []
+    const seenFactText = new Set()
+    const collectVerifiedFact = (f) => {
+      if (!f || !f.text) return
+      const quote = String(f.source_quote || '').trim()
+      if (!quote || quote.length < 2) return
+      if (f.expires_at && new Date(f.expires_at).getTime() <= nowMs) return
+      if (FACT_NOISE_RE.test(f.text)) return
+      if (!seenFactText.has(f.text)) {
+        seenFactText.add(f.text)
+        verifiedFacts.push({ ...f, source_quote: quote })
+      }
+    }
+    for (const memSource of [contactMem, contact?.memory]) {
+      if (!memSource) continue
+      for (const f of [...(memSource.facts || []), ...(memSource.mentionedEvents || []), ...(memSource.preferences || [])]) {
+        collectVerifiedFact(f)
+      }
+    }
+    for (const f of filterActiveFacts(contact?.learning?.facts, nowMs)) {
+      collectVerifiedFact(f)
+    }
+
+    // 取材 2：未完话题 topicLog / unfinishedTopics
+    const unfinishedTopics = []
+    const seenTopicText = new Set()
+    const collectTopic = (t) => {
+      const txt = cleanTopicSummary(t?.text || t)
+      if (!txt || FACT_NOISE_RE.test(txt) || seenTopicText.has(txt)) return
+      if (t?.expires_at && new Date(t.expires_at).getTime() <= nowMs) return
+      seenTopicText.add(txt)
+      unfinishedTopics.push({ text: txt, at: t?.at || '' })
+    }
+    for (const t of (contactMem?.unfinishedTopics || [])) collectTopic(t)
+    for (const t of (contact?.memory?.unfinishedTopics || [])) collectTopic(t)
+    for (const t of (contact?.learning?.topicLog || []).slice(-5)) collectTopic(t)
+
+    // 取材 3：最近对话片段（剔除纯媒体/续火花占位）
+    const learnedMsgs = normalizeLearnedMessages(contact?.learning?.messages)
+    const recentSnippets = learnedMsgs
+      .filter((m) => {
+        const txt = String(m?.text || '').trim()
+        return Boolean(txt) && !isMediaPlaceholder(txt) && !/^\[续火花\]$/.test(txt)
+      })
+      .slice(-6)
+
+    const anchors = [
+      ...verifiedFacts.map((f) => f.text),
+      ...unfinishedTopics.map((t) => t.text),
+      ...recentSnippets.map((m) => m.text),
+    ].filter(Boolean)
+
+    const stylePool = normalizeLearnedMessages(
+      Array.isArray(contact?.learning?.styleMessages) && contact.learning.styleMessages.length
+        ? contact.learning.styleMessages
+        : contact?.learning?.messages,
+    )
+    const ownerStyleSamples = realChatTexts(stylePool, 'me', 4)
+    const contactStyleSamples = realChatTexts(stylePool, 'contact', 4)
+
+    const factsText = verifiedFacts.length
+      ? verifiedFacts.slice(-8).map((f) => `- ${f.text}（原话出处：「${f.source_quote}」）`).join('\n')
+      : '（无已核实带出处的长期事实）'
+    const topicsText = unfinishedTopics.length
+      ? unfinishedTopics.slice(-5).map((t) => `- ${t.text}`).join('\n')
+      : '（无未完话题记录）'
+    const snippetsText = recentSnippets.length
+      ? recentSnippets.map((m) => `- ${m.role === 'me' ? '我' : '对方'}：${m.text}`).join('\n')
+      : '（无近期有效对话片段）'
+
+    const openerTypesBlock = Object.values(OPENER_TYPES)
+      .map((item, idx) => `${idx + 1}. ${item.name}（${item.id}）：${item.definition} 例：「${item.example}」`)
+      .join('\n')
+    const bannedTypesBlock = Object.values(BANNED_OPENERS)
+      .map((item, idx) => `${idx + 1}. ${item.name}（${item.code}）：${item.description}`)
+      .join('\n')
+
+    const systemPrompt = `<role>你是账号主人，需要给已开启定时续火花的联系人自动发送 1 条简短自然的聊天消息，目标是稳住联系并勾起对方续聊欲望（已获用户定时授权发送）。</role>
+
+【四型开场白（择一使用）】
+${openerTypesBlock}
+
+【硬规则】
+- 一两句短话，第一句不超过 30 字，且第一句必须带上述事实/未完话题/近期对话里的具体锚点。
+- 全篇最多 1 个问句，且问句必须放在末尾。
+- 绝对禁止以夸赞开场。
+- 语气贴合该联系人历史风格，像熟人随口接话，自然口语。
+- 严禁以下六类禁用开场：
+${bannedTypesBlock}
+
+<anti_fabrication>
+防编造铁律：
+1. 只能引用下面给出的带 source_quote 出处的事实、未完话题 topicLog 与最近对话片段。
+2. 绝对禁止编造任何上面没出现过的地点、事件、宠物、工作、约定或外部新闻。
+3. 只输出 1 条纯文本短消息，不要引号、不要前缀、不要解释、不要括号说明。
+</anti_fabrication>`
+
+    const userPrompt = `联系人：${contact?.name || '对方'}
+
+【已核实带出处的事实】
+${factsText}
+
+【未完话题（topicLog）】
+${topicsText}
+
+【最近对话片段】
+${snippetsText}
+
+【说话风格参考】
+对方近期消息：${contactStyleSamples.join(' / ') || '日常口语'}
+账号本人常用语气：${ownerStyleSamples.join(' / ') || '轻松自然短句'}
+
+请严格按照上述规则生成 1 条续火花短消息（1 到 2 句纯文本，第一句 <=30 字且带具体锚点，全篇最多 1 个问句放末尾）：`
+
+    let winner = null
+    let out = null
+    let candidateText = ''
+
+    for (const candidate of orderedPool) {
+      try {
+        const base = apiBase(candidate.baseUrl)
+        const cfgTokens = Number(
+          this.pricing?.models?.[candidate.model]?.escalationMaxOutputTokens
+          || this.pricing?.models?.[candidate.model]?.maxOutputTokens
+          || 8192,
+        )
+        const tokenBudget = Math.max(8192, cfgTokens)
+        try {
+          out = await this.post(
+            `${base}/chat/completions`,
+            { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.keyFor(candidate)}` } },
+            JSON.stringify({
+              model: candidate.model,
+              messages: [
+                { role: 'system', content: systemPrompt },
+                { role: 'user', content: userPrompt },
+              ],
+              temperature: 0.65,
+              max_tokens: tokenBudget,
+            }),
+            { retries: 0, timeoutMs: 35000 },
+          )
+        } catch (budgetErr) {
+          if (tokenBudget > 2000 && isMaxTokensReject(budgetErr)) {
+            out = await this.post(
+              `${base}/chat/completions`,
+              { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.keyFor(candidate)}` } },
+              JSON.stringify({
+                model: candidate.model,
+                messages: [
+                  { role: 'system', content: systemPrompt },
+                  { role: 'user', content: userPrompt },
+                ],
+                temperature: 0.65,
+                max_tokens: 2000,
+              }),
+              { retries: 0, timeoutMs: 35000 },
+            )
+          } else {
+            throw budgetErr
+          }
+        }
+        const rawText = stripTrailingPeriod(cleanGeneratedText(choiceText(out, 240), 240))
+        if (isEmptyOrTooShortReply(rawText, { minChars: 2, minChinese: 2 })) {
+          throw new Error('模型返回空内容或异常短回复，切换备用模型')
+        }
+        winner = candidate
+        candidateText = rawText
+        this.noteProviderSuccess(winner)
+        break
+      } catch (err) {
+        this.noteProviderFailure(candidate, err)
+        this.storage.addLog?.({
+          type: 'ai_provider_failed',
+          message: `${candidate.name || candidate.model} 续火花生成失败，尝试备用模型`,
+          detail: { model: candidate.model, provider: candidate.name, error: err?.message || String(err) },
+        })
+      }
+    }
+
+    if (!winner || !out || !candidateText) return null
+
+    const usage = extractUsage(out)
+    this.costGate?.recordUsage?.({ model: winner.model, module: 'spark_task', usage, now: nowMs })
+
+    if (detectFormatLeak(candidateText).leaked || isReasoningLeak(candidateText) || hasEthicsIssue(candidateText)) {
+      return null
+    }
+    const zhCount = (candidateText.match(/[\u4e00-\u9fa5]/g) || []).length
+    if (zhCount < 2 || [...candidateText].length > 80) {
+      return null
+    }
+
+    const openerCheck = validateOpener(candidateText, { anchors })
+    if (!openerCheck.ok) {
+      this.storage.addLog?.({
+        type: 'spark_task_draft_opener_rejected',
+        message: `${contact?.name || '联系人'} 的续火花文案未通过开场策略校验（${openerCheck.violations.join(',')}）`,
+        detail: { name: contact?.name || '', violations: openerCheck.violations, text: candidateText },
+      })
+      return null
+    }
+
+    // 防编造出处自检
+    const groundedMem = {
+      callName: contactMem?.callName || '',
+      facts: verifiedFacts,
+      mentionedEvents: [],
+      preferences: [],
+      unfinishedTopics: unfinishedTopics.map((t) => ({ text: t.text, at: t.at })),
+      recentSummary: [],
+    }
+    const recallCheck = checkMemoryRecallGuard(candidateText, groundedMem, { facts: verifiedFacts }, nowMs)
+    const groundedCorpus = [
+      ...verifiedFacts.map((f) => `${f.text} ${f.source_quote}`),
+      ...unfinishedTopics.map((t) => t.text),
+      ...recentSnippets.map((m) => m.text),
+    ].join('\n')
+
+    const ENTITY_NOUN_RE = /(?:北京|上海|广州|深圳|杭州|成都|重庆|武汉|西安|南京|银川|郑州|医院|住院|手术|生病|发烧|离职|辞职|面试|考试|考研|考公|搬家|结婚|离婚|分手|演唱会|机票|高铁|出差|加班|猫|狗|宠物|咖啡机|吉他|相机|驾照|驾校|毕业|生日|旅游|露营|火锅|奶茶)/g
+    const mentionedEntities = candidateText.match(ENTITY_NOUN_RE) || []
+    const ungroundedEntity = mentionedEntities.find((ent) => !groundedCorpus.includes(ent))
+
+    const quotedClaims = [...candidateText.matchAll(/[「“"]([^」”"]{2,24})[」”"]/g)].map((m) => m[1])
+    const ungroundedQuote = quotedClaims.find((q) => {
+      const toks = extractAnchorTokens(q)
+      return toks.length > 0 && !toks.some((tok) => groundedCorpus.toLowerCase().includes(tok))
+    })
+
+    const memoryClaimMatch = candidateText.match(/(?:上次|之前|记得|听说|你提过|你说过|你之前|那次|当时)([^，。！？!?]{2,20})/)
+    let ungroundedMemoryRef = false
+    if (memoryClaimMatch) {
+      const refTokens = extractAnchorTokens(memoryClaimMatch[1])
+      if (refTokens.length > 0 && !refTokens.some((tok) => groundedCorpus.toLowerCase().includes(tok))) {
+        ungroundedMemoryRef = true
+      }
+    }
+
+    if (recallCheck.blocked || ungroundedEntity || ungroundedQuote || ungroundedMemoryRef) {
+      const reason = recallCheck.blocked
+        ? recallCheck.reason
+        : (ungroundedEntity ? `ungrounded_entity:${ungroundedEntity}` : (ungroundedQuote ? `ungrounded_quote:${ungroundedQuote}` : 'ungrounded_memory_reference'))
+      this.storage.addLog?.({
+        type: 'spark_task_draft_fabrication_rejected',
+        message: `${contact?.name || '联系人'} 的续火花文案触发防编造自检（${reason}），已拦截`,
+        detail: { name: contact?.name || '', reason, rejectedText: candidateText },
+      })
+      return null
+    }
+
+    return {
+      ok: true,
+      text: candidateText,
+      anchors,
+      openerType: openerCheck.openerType,
+      model: winner.model,
+      provider: winner.name,
       usage,
     }
   }

@@ -11,7 +11,7 @@ const { emptyProactiveEngineState, normalizeProactiveEngineState, DEFAULT_PROACT
 // - 旧字段在 read() 迁移时剥离，联系人学习数据（messages/facts/topicLog/styleMessages）完整保留。
 const defaults = {
   version: 2,
-  automation: { autoReply: false, paused: false, sparks: [], dailyLimit: 30, maxPerContactDaily: 25, blacklist: [], aiDisabledContacts: [] },
+  automation: { autoReply: false, paused: false, sparks: [], sparkTasks: [], dailyLimit: 30, maxPerContactDaily: 25, blacklist: [], aiDisabledContacts: [] },
   contacts: [],
   providers: [],
   aiSkills: [],
@@ -114,6 +114,34 @@ function deepMerge(target, source) {
   return output
 }
 
+function normalizeSparkTime(value) {
+  const m = String(value || '').trim().match(/^(\d{1,2}):(\d{2})$/)
+  if (!m) return '09:00'
+  const hh = Math.min(23, Math.max(0, Number(m[1])))
+  const mm = Math.min(59, Math.max(0, Number(m[2])))
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`
+}
+
+function normalizeSparkTask(task, fallbackIdx = 0) {
+  if (!task || typeof task !== 'object') return null
+  const name = String(task.name || '').trim()
+  if (!name) return null
+  const rawId = String(task.id || '').trim()
+  return {
+    id: rawId || `st-${fallbackIdx + 1}`,
+    name,
+    time: normalizeSparkTime(task.time),
+    freq: task.freq === 'everyOtherDay' ? 'everyOtherDay' : 'daily',
+    enabled: Boolean(task.enabled),
+    lastSentDate: String(task.lastSentDate || '').trim(),
+  }
+}
+
+function normalizeSparkTasks(list) {
+  if (!Array.isArray(list)) return []
+  return list.map((item, idx) => normalizeSparkTask(item, idx)).filter(Boolean)
+}
+
 // 迁移：旧版 state.json → v2。宽容读取（旧字段存在即剥离），学习数据原样保留。
 function migrateLegacy(input) {
   const saved = input && typeof input === 'object' ? input : {}
@@ -125,6 +153,7 @@ function migrateLegacy(input) {
     sparks: Array.isArray(legacyAutomation.sparks)
       ? legacyAutomation.sparks.filter((task) => task && String(task.kind || 'text') !== 'videoShare' && task.name)
       : [],
+    sparkTasks: normalizeSparkTasks(legacyAutomation.sparkTasks),
     dailyLimit: Number(legacyAutomation.dailyLimit) || defaults.automation.dailyLimit,
     maxPerContactDaily: Number(legacyAutomation.maxPerContactDaily) || defaults.automation.maxPerContactDaily,
     blacklist: Array.isArray(legacyAutomation.blacklist) ? legacyAutomation.blacklist : [],
@@ -211,6 +240,12 @@ class JsonStorage {
 
   update(patch) {
     this.state = deepMerge(this.state, patch || {})
+    if (patch?.automation && Object.prototype.hasOwnProperty.call(patch.automation, 'sparkTasks')) {
+      this.state.automation = {
+        ...(this.state.automation || {}),
+        sparkTasks: normalizeSparkTasks(this.state.automation?.sparkTasks),
+      }
+    }
     if (Array.isArray(this.state.pendingDrafts) && this.state.pendingDrafts.length > 50) {
       this.state.pendingDrafts = this.state.pendingDrafts.slice(0, 50)
     }
@@ -240,4 +275,4 @@ class JsonStorage {
   }
 }
 
-module.exports = { JsonStorage, defaults, migrateLegacy, normalizeContact, emptyTurn }
+module.exports = { JsonStorage, defaults, migrateLegacy, normalizeContact, emptyTurn, normalizeSparkTask, normalizeSparkTasks }

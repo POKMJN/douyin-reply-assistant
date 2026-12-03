@@ -1003,6 +1003,7 @@ global_paused: '全局总停', global_resumed: '恢复运行',
 media_text_fallback: '媒体转文本', media_skipped: '媒体跳过', media_audio_transcribed: '音频已转写', media_audio_unavailable: '音频不可用', audio_transcription_failed: '转写失败', ai_media_analysis_failed: '媒体理解失败', ai_media_analysis_unavailable: '媒体理解不可用', video_unreadable: '视频不可读', media_captured: '媒体已捕获', video_public_context_ready: '视频上下文就绪',
 language_learned: '会话学习', ai_facts_mined: '长期记忆更新', ai_topic_summarized: '话题状态更新',
 spark_sent: '问候已发送', spark_fill_skipped: '问候跳过', spark_fill_failed: '问候失败', ai_spark_draft: '问候文案', ai_spark_fallback: '问候回退',
+spark_task_sent: '续火花已发', spark_task_skipped: '续火花跳过', spark_task_draft_skipped: '续火花无文案', spark_task_rejected: '续火花拦截', spark_task_failed: '续火花失败', spark_task_scan_error: '续火花异常', spark_task_draft_opener_rejected: '续火花开场拦截', spark_task_draft_fabrication_rejected: '续火花防编造拦截',
 ai_companion_draft: '伴聊草稿', companion_sent: '伴聊已发送', companion_error: '伴聊失败',
 verification_required: '需要安全验证', verification_cleared: '验证已通过',
 memory_hygiene: '内存自动优化',
@@ -2227,6 +2228,53 @@ return `
 <div id="drafts-list">${draftsListHtml()}</div>`
 }
 
+function tasksSparkListHtml() {
+const tasks = Array.isArray(S.data.automation?.sparkTasks) ? S.data.automation.sparkTasks : []
+if (!tasks.length) {
+return '<div class="empty" style="padding:16px">暂无续火花任务，可在下方添加联系人定时任务</div>'
+}
+return `<div class="g-list" style="border:1px solid var(--border);border-radius:10px;background:var(--panel-2)">
+${tasks.map((t) => {
+const freqLabel = t.freq === 'everyOtherDay' ? '隔天' : '每天'
+const lastLabel = t.lastSentDate ? `上次 ${t.lastSentDate}` : '尚未发送'
+return `
+<div class="g-row" data-spark-task-id="${esc(t.id)}">
+<strong>${esc(t.name)}</strong>
+<span class="pill tnum">${esc(t.time || '09:00')}</span>
+<span class="pill">${freqLabel}</span>
+<span class="muted tnum">${esc(lastLabel)}</span>
+<span class="spacer"></span>
+<button class="switch ${t.enabled ? 'on' : ''}" role="switch" aria-checked="${t.enabled ? 'true' : 'false'}" title="${t.enabled ? '已启用，点击停用' : '已停用，点击启用'}" data-act="spark-task-toggle" data-args='${esc(JSON.stringify({ id: t.id }))}'></button>
+<button class="btn small danger" data-act="spark-task-delete" data-args='${esc(JSON.stringify({ id: t.id }))}'>删除</button>
+</div>`
+}).join('')}
+</div>`
+}
+function tasksSparkFormHtml() {
+const contacts = (S.data.contacts || []).filter((c) => c && String(c.name || '').trim())
+const optionsHtml = contacts.length
+? contacts.map((c) => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join('')
+: '<option value="">暂无联系人（请先同步）</option>'
+return `
+<div class="row" style="margin-top:10px;align-items:flex-end">
+<div class="field" style="flex:1;min-width:160px">
+<label for="spark-task-name">联系人</label>
+<select id="spark-task-name" ${contacts.length ? '' : 'disabled'}>${optionsHtml}</select>
+</div>
+<div class="field" style="width:120px">
+<label for="spark-task-time">发送时间</label>
+<input id="spark-task-time" type="time" value="09:00" />
+</div>
+<div class="field" style="width:110px">
+<label for="spark-task-freq">频率</label>
+<select id="spark-task-freq">
+<option value="daily">每天</option>
+<option value="everyOtherDay">隔天</option>
+</select>
+</div>
+<button id="spark-task-add-btn" class="btn primary" data-act="spark-task-add" ${contacts.length ? '' : 'disabled'}>添加</button>
+</div>`
+}
 function tasksQueueLogsHtml() {
 const logs = (S.data.logs || []).filter((l) => /spark|auto_skip|auto_recheck|proactive/.test(l.type || '')).slice(0, 8)
 if (!logs.length) return '<div class="empty" style="padding:16px">暂无队列抢占或跳过记录</div>'
@@ -2244,6 +2292,16 @@ const pro = S.data.settings?.proactive || {}
 const b = computeBudgetSnapshot(S.data)
 return `
 <div class="panel">
+<div class="row" style="justify-content:space-between;margin-bottom:8px">
+<div>
+<h3 style="margin-bottom:2px">续火花任务</h3>
+<div class="muted">按设定时间自动给指定联系人发 1 条短消息续火花；当天已有往来、熔断或禁 AI 时自动跳过</div>
+</div>
+</div>
+<div id="tasks-spark-list">${tasksSparkListHtml()}</div>
+${tasksSparkFormHtml()}
+</div>
+<div class="panel">
 <div class="row" style="justify-content:space-between">
 <div>
 <strong>主动搭话（只读摘要）</strong>
@@ -2254,7 +2312,7 @@ return `
 </div>
 <div class="panel">
 <h3>队列、抢占与跳过日志</h3>
-${tasksQueueLogsHtml()}
+<div id="tasks-queue-logs">${tasksQueueLogsHtml()}</div>
 </div>`
 }
 
@@ -2817,6 +2875,9 @@ syncResponsiveDomClasses()
 patchSlot('drafts-tabs-header', draftsTabsHeaderHtml())
 patchSlot('drafts-proactive-shell', draftsProactiveShellHtml())
 patchDraftsIncremental()
+} else if (S.section === 'tasks') {
+patchSlot('tasks-spark-list', tasksSparkListHtml())
+patchSlot('tasks-queue-logs', tasksQueueLogsHtml())
 } else if (S.section === 'logs') {
 patchContainer('logs-list', logsList())
 } else if (S.section === 'settings') {
@@ -3010,6 +3071,35 @@ const list = new Set(S.data.automation.blacklist || [])
 list.has(name) ? list.delete(name) : list.add(name)
 await saveState({ automation: { ...S.data.automation, blacklist: [...list] } })
 render()
+},
+async 'spark-task-add'() {
+const name = String(document.getElementById('spark-task-name')?.value || '').trim()
+const time = String(document.getElementById('spark-task-time')?.value || '09:00').trim()
+const freq = document.getElementById('spark-task-freq')?.value === 'everyOtherDay' ? 'everyOtherDay' : 'daily'
+if (!name) throw new Error('请选择联系人')
+if (!/^\d{2}:\d{2}$/.test(time)) throw new Error('请选择有效时间（HH:MM）')
+const cur = Array.isArray(S.data.automation?.sparkTasks) ? S.data.automation.sparkTasks : []
+const task = {
+id: `st-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+name,
+time,
+freq,
+enabled: true,
+lastSentDate: '',
+}
+await saveState({ automation: { ...S.data.automation, sparkTasks: [...cur, task] } }, true)
+showNotice(`已添加 ${name} 的续火花任务`)
+},
+async 'spark-task-toggle'({ id }) {
+const cur = Array.isArray(S.data.automation?.sparkTasks) ? S.data.automation.sparkTasks : []
+const next = cur.map((t) => (t && t.id === id ? { ...t, enabled: !t.enabled } : t))
+await saveState({ automation: { ...S.data.automation, sparkTasks: next } }, true)
+},
+async 'spark-task-delete'({ id }) {
+const cur = Array.isArray(S.data.automation?.sparkTasks) ? S.data.automation.sparkTasks : []
+const next = cur.filter((t) => t && t.id !== id)
+await saveState({ automation: { ...S.data.automation, sparkTasks: next } }, true)
+showNotice('已删除续火花任务')
 },
 'toggle-profile-edit'() { S.profileEditing = !S.profileEditing; render() },
 'toggle-drawer'() {

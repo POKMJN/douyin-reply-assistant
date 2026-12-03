@@ -9,6 +9,7 @@ const { BrowserWindow, session } = require('electron')
 const { analyzeLanguageStyle, daysSinceContact, factText, stripAiPrefix } = require('./ai-service.cjs')
 const { shouldAutoReply, dailyMessageKey } = require('./conversation-engine.cjs')
 const { createProactiveEngine, recordOutcome } = require('./proactive-engine.cjs')
+const { createSparkTaskEngine, daysBetweenDateKeys } = require('./spark-task-engine.cjs')
 
 const CHAT_URL = 'https://www.douyin.com/chat?isPopup=1'
 const PARTITION = 'persist:douyin-account'
@@ -1052,7 +1053,10 @@ function shouldSleepChatWindow({ config = {}, settings = {}, now = new Date() } 
 
   const autoReplyOn = Boolean(config.autoReply) && !config.paused
   const hasCompanion = Boolean(settings.proactiveChat?.enabled)
-  const hasSparkWork = (config.sparks || []).some((task) => task && task.enabled)
+  const sparkTasks = Array.isArray(config.sparkTasks) ? config.sparkTasks : []
+  const hasLegacySparkWork = (config.sparks || []).some((task) => task && task.enabled)
+  const hasNewSparkWork = !config.paused && !config.globalSafetyBreaker && sparkTasks.some((task) => task && task.enabled)
+  const hasSparkWork = hasLegacySparkWork || hasNewSparkWork
 
   // 2. 没有自动回复、没有主动伴聊、也没有续火花：彻底闲置，休眠释放 300MB+ 内存
   if (!autoReplyOn && !hasCompanion && !hasSparkWork) return true
@@ -1060,17 +1064,30 @@ function shouldSleepChatWindow({ config = {}, settings = {}, now = new Date() } 
   // 3. 仅有续火花任务（无实时回复和伴聊）：检查近 10 分钟内是否有即将到来的任务
   if (!autoReplyOn && !hasCompanion && hasSparkWork) {
     const today = localDateKey(now)
+    const yesterdayDate = new Date(now.getTime())
+    yesterdayDate.setDate(yesterdayDate.getDate() - 1)
+    const yesterday = localDateKey(yesterdayDate)
     const minutesNow = now.getHours() * 60 + now.getMinutes()
     const timeToMinutes = (str) => {
       const [h, m] = String(str || '00:00').split(':').map(Number)
       return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0)
     }
     // 检查是否有今天尚未执行且已经到了执行时间（或即将在 10 分钟内到达）的续火花任务
-    const hasPendingSoon = (config.sparks || []).some((task) => {
+    const hasLegacyPendingSoon = (config.sparks || []).some((task) => {
       if (!task || !task.enabled || task.lastRunDate === today) return false
       const diff = timeToMinutes(task.time) - minutesNow
       return diff <= 10
     })
+    const hasNewPendingSoon = !config.paused && !config.globalSafetyBreaker && sparkTasks.some((task) => {
+      if (!task || !task.enabled || task.lastSentDate === today) return false
+      if (task.freq === 'everyOtherDay' && task.lastSentDate) {
+        const diffDays = daysBetweenDateKeys(task.lastSentDate, today)
+        if (diffDays !== null ? diffDays < 2 : task.lastSentDate === yesterday) return false
+      }
+      const diff = timeToMinutes(task.time) - minutesNow
+      return diff <= 10
+    })
+    const hasPendingSoon = hasLegacyPendingSoon || hasNewPendingSoon
     // 若所有任务今天已跑完，或距下次触发时间尚早，允许休眠
     if (!hasPendingSoon) return true
   }
@@ -1108,6 +1125,8 @@ class DouyinService {
     this.lastReplyTime = new Map()
     this._hasPendingPassiveWorkInRound = false
     this._proactiveEngine = null
+    this._sparkTaskEngine = null
+    this._lastSparkTickAt = 0
   }
 
   recordProactiveOutcome(outcome) {
@@ -1155,6 +1174,53 @@ class DouyinService {
       log: (type, message, detail) => this.log(type, message, detail),
     })
     return this._proactiveEngine
+  }
+
+  hasActivityToday(name, now = Date.now()) {
+    const target = String(name || '').trim()
+    if (!target || !this.storage?.get) return false
+    const today = localDateKey(now)
+    const state = this.storage.get() || {}
+    const hitHistory = (Array.isArray(state.sendHistory) ? state.sendHistory : []).some((entry) => (
+      String(entry?.name || '').trim() === target && entry?.at && localDateKey(entry.at) === today
+    ))
+    if (hitHistory) return true
+    const hitSent = (Array.isArray(state.lastSentPairs) ? state.lastSentPairs : []).some((entry) => (
+      String(entry?.name || '').trim() === target && entry?.at && localDateKey(entry.at) === today
+    ))
+    if (hitSent) return true
+    const hitSeen = (Array.isArray(state.lastSeenPairs) ? state.lastSeenPairs : []).some((entry) => (
+      String(entry?.name || '').trim() === target && entry?.at && localDateKey(entry.at) === today
+    ))
+    return hitSeen
+  }
+
+  getContactForSpark(name) {
+    const target = String(name || '').trim()
+    if (!target || !this.storage?.get) return null
+    const contacts = this.storage.get().contacts || []
+    const contact = contacts.find((c) => String(c?.name || '').trim() === target) || { name: target }
+    let memory = contact.memory || null
+    if (!memory && this.ai?.getContactMemory) {
+      try { memory = this.ai.getContactMemory(contact) } catch {}
+    } else if (!memory && this.ai?.memory?.read) {
+      try { memory = this.ai.memory.read(contact) } catch {}
+    }
+    return memory ? { ...contact, memory } : contact
+  }
+
+  getSparkTaskEngine() {
+    if (this._sparkTaskEngine) return this._sparkTaskEngine
+    this._sparkTaskEngine = createSparkTaskEngine({
+      storage: this.storage,
+      ai: this.ai,
+      sendMessage: (name, text, meta) => this.sendMessage(name, text, meta),
+      hasActivityToday: (name, nowMs) => this.hasActivityToday(name, nowMs),
+      getContact: (name) => this.getContactForSpark(name),
+      isEmergencyStopped: () => Boolean(this.verificationActive),
+      log: (type, message, detail) => this.log(type, message, detail),
+    })
+    return this._sparkTaskEngine
   }
 
   findFfmpegPath() {
@@ -3927,10 +3993,11 @@ class DouyinService {
       try { this.onDailyRollover?.(currentDateKey) } catch {}
     }
     const state = this.storage.get()
-    const config = state.automation || {}
+    const rawConfig = state.automation || {}
+    const config = { ...rawConfig, sparkTasks: rawConfig.sparkTasks || [] }
     const settings = state.settings || {}
 
-    // 空闲休眠守卫：晨间播报/定时续火花已下线，忽略存量 sparks
+    // 空闲休眠守卫：晨间播报/定时续火花已下线，忽略存量 sparks（保留新 sparkTasks）
     if (shouldSleepChatWindow({ config: { ...config, sparks: [] }, settings })) {
       if (this.window && !this.window.isDestroyed() && !this.window.isVisible()) {
         this.log('window_idle_sleep', '当前账号处于免打扰期或无待办实时任务，已休眠后台聊天窗口以释放内存')
@@ -4006,6 +4073,17 @@ class DouyinService {
 
       const now = new Date()
       // 晨间播报/定时问候调度循环已永久移除（不再触发 sparks 发送）
+      // 续火花定时任务（新引擎）：距上次 tick >= 60 秒才执行，异常隔离不影响主循环
+      try {
+        const nowMs = now.getTime()
+        const latestSparkTasks = this.storage.get()?.automation?.sparkTasks || []
+        if (latestSparkTasks.some((t) => t && t.enabled) && (nowMs - (this._lastSparkTickAt || 0)) >= 60 * 1000) {
+          this._lastSparkTickAt = nowMs
+          await this.getSparkTaskEngine().tick(nowMs)
+        }
+      } catch (error) {
+        this.log('spark_task_scan_error', '续火花任务扫描异常（已隔离不影响主循环）', { error: error?.message || String(error) })
+      }
       // 主动伴聊：活跃时段内低频挑人主动聊
       try { await this.processProactiveChats(now, blacklist, aiDisabledContacts) } catch (error) { this.log('companion_error', `主动伴聊执行失败`, { error: error.message }) }
       // 主动触达一期（提醒型）：仅在被动处理完成后的空闲时段运行，只读 state.contacts 快照，绝不新拉抖音数据
