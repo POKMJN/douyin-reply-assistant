@@ -120,6 +120,11 @@ function createSparkTaskEngine({
     return toLocalDate(raw).getTime()
   }
 
+  const skipRuntime = {
+    date: '',
+    counts: new Map(),
+  }
+
   const emitLog = (type, message, detail = {}) => {
     if (typeof log === 'function') {
       log(type, message, detail)
@@ -128,9 +133,34 @@ function createSparkTaskEngine({
     }
   }
 
+  const emitSkipLog = (type, message, { name, taskId, reason, date }) => {
+    const normReason = String(reason || 'unknown').trim() || 'unknown'
+    const key = `${taskId}\u0000${date}\u0000${normReason}`
+    const count = (skipRuntime.counts.get(key) || 0) + 1
+    skipRuntime.counts.set(key, count)
+    if (count === 1) {
+      emitLog(type, message, { name, taskId, reason: normReason, date })
+      return { logged: true, count }
+    }
+    return { logged: false, count }
+  }
+
+  const getSkipStats = () => {
+    const entries = {}
+    for (const [k, count] of skipRuntime.counts.entries()) {
+      const [taskId, date, reason] = k.split('\u0000')
+      entries[`${taskId}|${date}|${reason}`] = { taskId, date, reason, count }
+    }
+    return { date: skipRuntime.date, entries }
+  }
+
   async function tick(nowOverride) {
     const nowMs = resolveNowMs(nowOverride)
     const today = localDateKey(nowMs)
+    if (skipRuntime.date && skipRuntime.date !== today) {
+      skipRuntime.counts.clear()
+    }
+    skipRuntime.date = today
     const state = storage?.get ? storage.get() : {}
     const auto = state?.automation || {}
 
@@ -172,8 +202,8 @@ function createSparkTaskEngine({
 
       const guard = isContactBlockedForSpark(contact, state, name)
       if (guard.blocked) {
-        emitLog('spark_task_skipped', `续火花任务跳过 ${name}（${guard.reason}）`, { name, taskId, reason: guard.reason })
-        results.push({ taskId, name, status: 'skipped', reason: guard.reason })
+        const skipInfo = emitSkipLog('spark_task_skipped', `续火花任务跳过 ${name}（${guard.reason}）`, { name, taskId, reason: guard.reason, date: today })
+        results.push({ taskId, name, status: 'skipped', reason: guard.reason, skipCount: skipInfo.count, logEmitted: skipInfo.logged })
         continue
       }
 
@@ -181,8 +211,8 @@ function createSparkTaskEngine({
         ? Boolean(await hasActivityToday(name, nowMs, { task, state }))
         : false
       if (activeToday) {
-        emitLog('spark_task_skipped', `续火花任务跳过 ${name}（当天已有往来）`, { name, taskId, reason: 'activity_today' })
-        results.push({ taskId, name, status: 'skipped', reason: 'activity_today' })
+        const skipInfo = emitSkipLog('spark_task_skipped', `续火花任务跳过 ${name}（当天已有往来）`, { name, taskId, reason: 'activity_today', date: today })
+        results.push({ taskId, name, status: 'skipped', reason: 'activity_today', skipCount: skipInfo.count, logEmitted: skipInfo.logged })
         continue
       }
 
@@ -191,12 +221,14 @@ function createSparkTaskEngine({
         : null
       const text = String(draft?.text || '').trim()
       if (!draft || draft.ok === false || !text) {
-        emitLog('spark_task_draft_skipped', `续火花任务未发送 ${name}（未生成有效文案）`, {
+        const draftReason = draft?.reason || 'empty_draft'
+        const skipInfo = emitSkipLog('spark_task_draft_skipped', `续火花任务未发送 ${name}（未生成有效文案）`, {
           name,
           taskId,
-          reason: draft?.reason || 'empty_draft',
+          reason: draftReason,
+          date: today,
         })
-        results.push({ taskId, name, status: 'skipped', reason: 'empty_draft' })
+        results.push({ taskId, name, status: 'skipped', reason: draftReason, skipCount: skipInfo.count, logEmitted: skipInfo.logged })
         continue
       }
 
@@ -250,7 +282,7 @@ function createSparkTaskEngine({
     return { ok: true, skipped: false, date: today, results }
   }
 
-  return { tick }
+  return { tick, getSkipStats }
 }
 
 module.exports = {

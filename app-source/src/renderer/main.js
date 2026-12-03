@@ -227,7 +227,9 @@ setInterval(async () => {
 
 const ACTIONS = {
   nav({ section, tab, scrollBudget }) {
-    S.section = section === 'models' ? 'settings' : section
+    const nextSection = section === 'models' ? 'settings' : section
+    if (nextSection !== S.section) S.expandedLogGroups = {}
+    S.section = nextSection
     if (tab && S.section === 'drafts') S.draftsTab = tab
     render()
     if (scrollBudget) {
@@ -721,6 +723,17 @@ const ACTIONS = {
       showNotice(result?.hasUpdate ? `发现新版本 ${result.latestVersion}` : '当前已是最新版本')
     })
   },
+  'toggle-log-group'({ id }) {
+    if (!id) return
+    S.expandedLogGroups[id] = !S.expandedLogGroups[id]
+    if (S.section === 'logs') patchContainer('logs-list', logsList())
+    else if (S.section === 'overview') patchSlot('ov-feed', ovFeedHtml())
+    else if (S.section === 'tasks') patchSlot('tasks-queue-logs', tasksQueueLogsHtml())
+  },
+  'logs-load-more'() {
+    S.logVisibleGroups = (S.logVisibleGroups || 50) + 50
+    patchContainer('logs-list', logsList())
+  },
 }
 
 function askText(title, defaultValue = '') {
@@ -779,7 +792,7 @@ document.addEventListener('change', async (event) => {
     render()
     return
   }
-  if (el.matches('#log-type')) { S.logFilter.type = el.value; patchContainer('logs-list', logsList()); return }
+  if (el.matches('#log-type')) { S.logFilter.type = el.value; S.logVisibleGroups = 50; patchContainer('logs-list', logsList()); return }
   if (!el.matches('[data-path]')) return
   const path = el.dataset.path
   let value = el.value
@@ -820,6 +833,7 @@ document.addEventListener('input', (event) => {
   }
   if (el.matches('#log-keyword')) {
     S.logFilter.keyword = el.value
+    S.logVisibleGroups = 50
     patchContainer('logs-list', logsList())
     return
   }

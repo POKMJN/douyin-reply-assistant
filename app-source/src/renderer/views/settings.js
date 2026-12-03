@@ -307,6 +307,9 @@ function settingsView() {
         <div class="field"><label>消息标注 AI 模型</label><select data-path="settings.showAiModelLabel">
           <option value="on" ${st.showAiModelLabel !== false ? 'selected' : ''}>显示【AI·模型】前缀</option><option value="off" ${st.showAiModelLabel === false ? 'selected' : ''}>不显示</option>
         </select></div>
+        <div class="field"><label>低落情绪同频测试</label><select data-path="settings.moodLowTest.enabled">
+          <option value="on" ${st.moodLowTest?.enabled !== false ? 'selected' : ''}>开启（轻度低落回应）</option><option value="off" ${st.moodLowTest?.enabled === false ? 'selected' : ''}>关闭（保持基线）</option>
+        </select></div>
         <div class="field"><label>免打扰时段</label><select data-path="settings.quietHours">
           <option value="off" ${!st.quietHours ? 'selected' : ''}>关闭</option><option value="on" ${st.quietHours ? 'selected' : ''}>开启</option>
         </select></div>

@@ -992,7 +992,7 @@ const LOG_LABELS = {
 message_sent: '发送消息', send_error: '发送失败', send_blocked: '发送受限',
 auto_skip: '跳过（自己发的）', auto_blocked: '已拉黑跳过', auto_recheck: '暂缓重查', worker_error: '轮询异常', worker_watchdog: '轮询看门狗',
 ai_error: 'AI 调用失败', ai_backoff: 'AI 退避', ai_unavailable: 'AI 不可用', ai_empty: 'AI 空回复', ai_reply_rejected: 'AI 拒发', ai_reply_skipped: 'AI 判断不回复', ai_draft: 'AI 草稿', ai_draft_pending: '草稿待确认', ai_natural_rewrite_failed: '重写失败', ai_provider_failed: '模型切换', ai_provider_cooldown: '模型降级',
-ai_reply_blocked_high_risk: '高风险禁发', ai_memory_delta_dropped: '记忆增量丢弃',
+ai_reply_blocked_high_risk: '高风险禁发', ai_memory_delta_dropped: '记忆增量丢弃', mood_low_reply: '低落同频回复',
 contact_emotion_breaker_triggered: '熔断触发', contact_emotion_breaker_released: '解除熔断',
 relationship_tier_changed: '档位变更', relationship_tier_locked: '档位锁定',
 proactive_hook_used: '搭话已发出', proactive_hook_dismissed: '搭话忽略', proactive_cooldown_triggered: '搭话降频冷却',
@@ -1151,6 +1151,8 @@ profileEditing: false,
 notice: null,
 noticeTimer: null,
 logFilter: { type: '', keyword: '' },
+expandedLogGroups: {},
+logVisibleGroups: 50,
 providerEditing: null,
 modelOptions: [],
 modelFetchMsg: '',
@@ -1645,6 +1647,127 @@ return `<div id="memory-drawer-backdrop" class="memory-drawer-backdrop${overlayO
 </div>`
 }
 
+function logGroupHash(str) {
+let h = 2166136261
+const s = String(str || '')
+for (let i = 0; i < s.length; i += 1) {
+h ^= s.charCodeAt(i)
+h = Math.imul(h, 16777619)
+}
+return `lg_${(h >>> 0).toString(36)}`
+}
+function resolveLogGroupKey(entry = {}) {
+const type = String(entry?.type || 'log').trim() || 'log'
+const reason = String(entry?.detail?.reason || '').trim()
+if (reason) return `${type}::reason::${reason}`
+const message = String(entry?.message || '').trim()
+return `${type}::msg::${message}`
+}
+function groupLogEntries(logs = []) {
+const list = Array.isArray(logs) ? logs : []
+const groups = []
+const byKey = new Map()
+for (let i = 0; i < list.length; i += 1) {
+const entry = list[i]
+if (!entry || typeof entry !== 'object') continue
+const key = resolveLogGroupKey(entry)
+const type = String(entry.type || 'log').trim() || 'log'
+const reason = String(entry.detail?.reason || '').trim()
+const message = String(entry.message || '').trim()
+const at = entry.at || ''
+let group = byKey.get(key)
+if (!group) {
+group = {
+id: logGroupHash(key),
+key,
+type,
+label: LOG_LABELS[type] || type,
+reason,
+summary: message || reason || type,
+latestAt: at,
+latestTs: at ? Date.parse(at) || 0 : 0,
+entries: [entry],
+count: 1,
+}
+byKey.set(key, group)
+groups.push(group)
+} else {
+group.entries.push(entry)
+group.count = group.entries.length
+const ts = at ? Date.parse(at) || 0 : 0
+if (ts > group.latestTs) {
+group.latestTs = ts
+group.latestAt = at
+if (message) group.summary = message
+}
+}
+}
+return groups
+}
+function formatLogDetailText(detail) {
+if (!detail || typeof detail !== 'object' || !Object.keys(detail).length) return ''
+try {
+return JSON.stringify(detail)
+} catch {
+return ''
+}
+}
+function renderLogGroupRowHtml(group, { expanded = false } = {}) {
+const labelText = group.count > 1 ? `${group.label} ×${group.count}` : group.label
+const timeText = fmtShortTime(group.latestAt) || '--:--'
+let expandedHtml = ''
+if (expanded) {
+if (group.count > 1) {
+expandedHtml = `<div class="log-clean-children">
+${group.entries.map((item) => {
+const detailStr = formatLogDetailText(item.detail)
+return `<div class="log-clean-child">
+<span class="log-clean-time tnum">${esc(fmtTime(item.at) || '--:--')}</span>
+<span class="log-clean-child-msg">${esc(item.message || '')}${detailStr ? ` <span class="log-clean-child-detail">${esc(detailStr)}</span>` : ''}</span>
+</div>`
+}).join('')}
+</div>`
+} else {
+const only = group.entries[0] || {}
+const detailStr = formatLogDetailText(only.detail)
+expandedHtml = `<div class="log-clean-children">
+<div class="log-clean-child">
+<span class="log-clean-time tnum">${esc(fmtTime(only.at) || '--:--')}</span>
+<span class="log-clean-child-msg">${esc(only.message || '')}${detailStr ? `<div class="log-clean-child-detail">${esc(detailStr)}</div>` : ''}</span>
+</div>
+</div>`
+}
+}
+return `<div class="log-clean-row${expanded ? ' is-expanded' : ''}" data-act="toggle-log-group" data-args='${esc(JSON.stringify({ id: group.id }))}' data-group-id="${esc(group.id)}">
+<div class="log-clean-main">
+<span class="log-clean-time tnum">${esc(timeText)}</span>
+<span class="log-clean-label">${esc(labelText)}</span>
+<span class="log-clean-summary">${esc(group.summary)}</span>
+</div>
+${expandedHtml}
+</div>`
+}
+function renderLogGroupListHtml(logs = [], {
+limit = 50,
+emptyText = '暂无记录',
+showLoadMore = false,
+expandedMap = {},
+boxed = false,
+} = {}) {
+const groups = groupLogEntries(logs)
+if (!groups.length) {
+return `<div class="empty"${boxed ? ' style="padding:16px"' : ''}>${esc(emptyText)}</div>`
+}
+const safeLimit = Math.max(1, Number(limit) || 50)
+const visible = groups.slice(0, safeLimit)
+const remaining = Math.max(0, groups.length - visible.length)
+const rowsHtml = visible.map((g) => renderLogGroupRowHtml(g, { expanded: Boolean(expandedMap?.[g.id]) })).join('')
+const loadMoreHtml = (showLoadMore && remaining > 0)
+? `<div class="log-clean-more"><button class="btn small" data-act="logs-load-more">展开更多（还有 ${remaining} 组）</button></div>`
+: ''
+return `<div class="log-clean-list${boxed ? ' is-boxed' : ''}">${rowsHtml}</div>${loadMoreHtml}`
+}
+
 function ovHealthCardHtml() {
 const auto = S.data.automation || {}
 const snap = computeGlobalStateSnapshot(S.data)
@@ -1822,20 +1945,19 @@ ${statusTag(backup)}
 </div>`
 }
 function ovFeedHtml() {
-const recent = (S.data.logs || []).slice(0, 5)
+const logs = S.data.logs || []
 return `
 <div class="row" style="justify-content:space-between;margin-bottom:6px">
 <strong>最近动态</strong>
 <button class="btn small" data-act="nav" data-args='{"section":"logs"}'>查看全部运行记录 →</button>
 </div>
-<div class="g-list" style="border:1px solid var(--border);border-radius:10px;background:var(--panel-2)">
-${recent.length ? recent.map((l) => `
-<div class="g-row compact clickable" data-act="nav" data-args='{"section":"logs"}'>
-<span class="pill">${esc(LOG_LABELS[l.type] || l.type || '日志')}</span>
-<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">${esc(l.message || '')}</span>
-<span class="muted tnum">${fmtShortTime(l.at)}</span>
-</div>`).join('') : '<div class="empty" style="padding:16px">暂无最近动态</div>'}
-</div>`
+${renderLogGroupListHtml(logs, {
+limit: 5,
+emptyText: '暂无最近动态',
+showLoadMore: false,
+expandedMap: S.expandedLogGroups,
+boxed: true,
+})}`
 }
 function overviewView() {
 return `
@@ -1929,7 +2051,8 @@ const isMe = m.role === 'me'
 const modeText = m.effectiveMode === 'full' ? '全面' : m.effectiveMode === 'economy' ? '经济' : defaultModeLabel
 const tierText = m.mediaTier ? ` · ${esc(m.mediaTier)}` : ''
 const sourceText = m.modeSource === 'contact' ? ' · 联系人' : (m.modeSource === 'budget' ? ' · 预算强制' : '')
-const trace = isMe ? `${m.model ? esc(m.model) : '我方'} · ${esc(modeText)}${tierText}${sourceText}` : ''
+const moodText = m.mood === 'low' ? ' · mood:low' : ''
+const trace = isMe ? `${m.model ? esc(m.model) : '我方'} · ${esc(modeText)}${tierText}${sourceText}${moodText}` : ''
 return `<div class="msg-bubble ${isMe ? 'out' : 'in'}">
 <div>${esc(m.text || '')}</div>
 ${(m.at || trace) ? `<div class="msg-meta tnum">${trace ? `${trace} · ` : ''}${fmtShortTime(m.at)}</div>` : ''}
@@ -2078,8 +2201,8 @@ ${copied ? '<span class="pill is-locked">已复制·待发出</span>' : ''}
 const sendBlockedByState = isFrozen || Boolean(snap.stateSet.global_safety_breaker) || Boolean(snap.stateSet.cost_budget_100) || Boolean(snap.stateSet.quota_passive_capped)
 const modeLabel = d.effectiveMode ? (d.effectiveMode === 'full' ? '全面' : '经济') : ''
 const modeTierBadge = (modeLabel || d.mediaTier)
-? `<span class="pill ${d.effectiveMode === 'full' ? 'is-mode-full' : 'is-mode-economy'}">${esc([modeLabel, d.mediaTier].filter(Boolean).join(' · '))}</span>`
-: ''
+? `<span class="pill ${d.effectiveMode === 'full' ? 'is-mode-full' : 'is-mode-economy'}">${esc([modeLabel, d.mediaTier, d.mood === 'low' ? 'mood:low' : ''].filter(Boolean).join(' · '))}</span>`
+: (d.mood === 'low' ? '<span class="pill">mood:low</span>' : '')
 return `
 <div class="card${isHighlighted ? ' is-highlight' : ''}" data-draft-id="${esc(d.id)}">
 <div class="card-head">
@@ -2276,16 +2399,14 @@ return `
 </div>`
 }
 function tasksQueueLogsHtml() {
-const logs = (S.data.logs || []).filter((l) => /spark|auto_skip|auto_recheck|proactive/.test(l.type || '')).slice(0, 8)
-if (!logs.length) return '<div class="empty" style="padding:16px">暂无队列抢占或跳过记录</div>'
-return `<div class="g-list" style="border:1px solid var(--border);border-radius:10px;background:var(--panel-2)">
-${logs.map((l) => `
-<div class="g-row compact">
-<span class="pill">${esc(LOG_LABELS[l.type] || l.type)}</span>
-<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(l.message || '')}</span>
-<span class="muted tnum">${fmtShortTime(l.at)}</span>
-</div>`).join('')}
-</div>`
+const logs = (S.data.logs || []).filter((l) => /spark|auto_skip|auto_recheck|proactive/.test(l.type || ''))
+return renderLogGroupListHtml(logs, {
+limit: 8,
+emptyText: '暂无队列抢占或跳过记录',
+showLoadMore: false,
+expandedMap: S.expandedLogGroups,
+boxed: true,
+})
 }
 function tasksView() {
 const pro = S.data.settings?.proactive || {}
@@ -2393,18 +2514,12 @@ if (!hay.includes(f.keyword.toLowerCase())) return false
 }
 return true
 })
-if (!filtered.length) return '<div class="empty">没有匹配的记录</div>'
-return `<div class="g-list">
-${filtered.map((entry) => `
-<div class="log-item g-row" style="flex-direction:column;align-items:stretch;gap:2px">
-<div class="log-head">
-<span class="log-type">${esc(LOG_LABELS[entry.type] || entry.type)}</span>
-<span class="log-time">${fmtTime(entry.at)}</span>
-</div>
-<div>${esc(entry.message || '')}</div>
-${entry.detail && Object.keys(entry.detail).length ? `<div class="log-detail">${esc(JSON.stringify(entry.detail).slice(0, 300))}</div>` : ''}
-</div>`).join('')}
-</div>`
+return renderLogGroupListHtml(filtered, {
+limit: S.logVisibleGroups || 50,
+emptyText: '没有匹配的记录',
+showLoadMore: true,
+expandedMap: S.expandedLogGroups,
+})
 }
 function logsView() {
 const logs = S.data.logs || []
@@ -2718,6 +2833,9 @@ ${settingsModeControlsHtml()}
 <div class="field"><label>消息标注 AI 模型</label><select data-path="settings.showAiModelLabel">
 <option value="on" ${st.showAiModelLabel !== false ? 'selected' : ''}>显示【AI·模型】前缀</option><option value="off" ${st.showAiModelLabel === false ? 'selected' : ''}>不显示</option>
 </select></div>
+<div class="field"><label>低落情绪同频测试</label><select data-path="settings.moodLowTest.enabled">
+<option value="on" ${st.moodLowTest?.enabled !== false ? 'selected' : ''}>开启（轻度低落回应）</option><option value="off" ${st.moodLowTest?.enabled === false ? 'selected' : ''}>关闭（保持基线）</option>
+</select></div>
 <div class="field"><label>免打扰时段</label><select data-path="settings.quietHours">
 <option value="off" ${!st.quietHours ? 'selected' : ''}>关闭</option><option value="on" ${st.quietHours ? 'selected' : ''}>开启</option>
 </select></div>
@@ -3005,7 +3123,9 @@ if (status) { S.status = status; queueDynamic() }
 }, 30000)
 const ACTIONS = {
 nav({ section, tab, scrollBudget }) {
-S.section = section === 'models' ? 'settings' : section
+const nextSection = section === 'models' ? 'settings' : section
+if (nextSection !== S.section) S.expandedLogGroups = {}
+S.section = nextSection
 if (tab && S.section === 'drafts') S.draftsTab = tab
 render()
 if (scrollBudget) {
@@ -3499,6 +3619,17 @@ const result = await api.checkUpdate()
 showNotice(result?.hasUpdate ? `发现新版本 ${result.latestVersion}` : '当前已是最新版本')
 })
 },
+'toggle-log-group'({ id }) {
+if (!id) return
+S.expandedLogGroups[id] = !S.expandedLogGroups[id]
+if (S.section === 'logs') patchContainer('logs-list', logsList())
+else if (S.section === 'overview') patchSlot('ov-feed', ovFeedHtml())
+else if (S.section === 'tasks') patchSlot('tasks-queue-logs', tasksQueueLogsHtml())
+},
+'logs-load-more'() {
+S.logVisibleGroups = (S.logVisibleGroups || 50) + 50
+patchContainer('logs-list', logsList())
+},
 }
 function askText(title, defaultValue = '') {
 return new Promise((resolve) => {
@@ -3553,7 +3684,7 @@ S.train.draft = null
 render()
 return
 }
-if (el.matches('#log-type')) { S.logFilter.type = el.value; patchContainer('logs-list', logsList()); return }
+if (el.matches('#log-type')) { S.logFilter.type = el.value; S.logVisibleGroups = 50; patchContainer('logs-list', logsList()); return }
 if (!el.matches('[data-path]')) return
 const path = el.dataset.path
 let value = el.value
@@ -3592,6 +3723,7 @@ return
 }
 if (el.matches('#log-keyword')) {
 S.logFilter.keyword = el.value
+S.logVisibleGroups = 50
 patchContainer('logs-list', logsList())
 return
 }

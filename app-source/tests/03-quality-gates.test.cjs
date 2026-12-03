@@ -27,11 +27,11 @@ test('cleanGeneratedText：剥 thinking/代码块/星号/前缀', () => {
   assert.ok(cleanGeneratedText('啊'.repeat(200)).length <= 120)
 })
 
-test('choiceText：content 字符串 / 数组 / reasoning_content 兜底', () => {
+test('choiceText：content 字符串 / 数组 / reasoning 不再兜底（HFIX⑤：只剩 reasoning 按空内容处理）', () => {
   assert.equal(choiceText({ choices: [{ message: { content: '哈哈' } }] }), '哈哈')
   assert.equal(choiceText({ choices: [{ message: { content: [{ text: '一' }, { text: '二' }] } }] }), '一 二')
   const reasoningOnly = { choices: [{ message: { content: '', reasoning_content: '第一段分析\n最终答案：吃饭了' } }] }
-  assert.equal(choiceText(reasoningOnly), '最终答案：吃饭了')
+  assert.equal(choiceText(reasoningOnly), '', '只剩 reasoning 时按空内容处理，绝不拿思考尾行当正文')  // HFIX⑤(2026-12-03)：旧断言系被修复的缺陷本身，随行为变更同步更新
   const leak = { choices: [{ message: { reasoning_content: '我们需要生成一条消息，要求是简短' } }] }
   assert.equal(choiceText(leak), '', '泄漏的思考内容必须返回空')
 })

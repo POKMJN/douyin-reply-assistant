@@ -4,7 +4,7 @@ const LOG_LABELS = {
   message_sent: '发送消息', send_error: '发送失败', send_blocked: '发送受限',
   auto_skip: '跳过（自己发的）', auto_blocked: '已拉黑跳过', auto_recheck: '暂缓重查', worker_error: '轮询异常', worker_watchdog: '轮询看门狗',
   ai_error: 'AI 调用失败', ai_backoff: 'AI 退避', ai_unavailable: 'AI 不可用', ai_empty: 'AI 空回复', ai_reply_rejected: 'AI 拒发', ai_reply_skipped: 'AI 判断不回复', ai_draft: 'AI 草稿', ai_draft_pending: '草稿待确认', ai_natural_rewrite_failed: '重写失败', ai_provider_failed: '模型切换', ai_provider_cooldown: '模型降级',
-  ai_reply_blocked_high_risk: '高风险禁发', ai_memory_delta_dropped: '记忆增量丢弃',
+  ai_reply_blocked_high_risk: '高风险禁发', ai_memory_delta_dropped: '记忆增量丢弃', mood_low_reply: '低落同频回复',
   contact_emotion_breaker_triggered: '熔断触发', contact_emotion_breaker_released: '解除熔断',
   relationship_tier_changed: '档位变更', relationship_tier_locked: '档位锁定',
   proactive_hook_used: '搭话已发出', proactive_hook_dismissed: '搭话忽略', proactive_cooldown_triggered: '搭话降频冷却',

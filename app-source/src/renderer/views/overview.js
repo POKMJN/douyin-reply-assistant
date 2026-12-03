@@ -182,20 +182,19 @@ function ovScheduleCardHtml() {
 }
 
 function ovFeedHtml() {
-  const recent = (S.data.logs || []).slice(0, 5)
+  const logs = S.data.logs || []
   return `
     <div class="row" style="justify-content:space-between;margin-bottom:6px">
       <strong>最近动态</strong>
       <button class="btn small" data-act="nav" data-args='{"section":"logs"}'>查看全部运行记录 →</button>
     </div>
-    <div class="g-list" style="border:1px solid var(--border);border-radius:10px;background:var(--panel-2)">
-      ${recent.length ? recent.map((l) => `
-        <div class="g-row compact clickable" data-act="nav" data-args='{"section":"logs"}'>
-          <span class="pill">${esc(LOG_LABELS[l.type] || l.type || '日志')}</span>
-          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">${esc(l.message || '')}</span>
-          <span class="muted tnum">${fmtShortTime(l.at)}</span>
-        </div>`).join('') : '<div class="empty" style="padding:16px">暂无最近动态</div>'}
-    </div>`
+    ${renderLogGroupListHtml(logs, {
+      limit: 5,
+      emptyText: '暂无最近动态',
+      showLoadMore: false,
+      expandedMap: S.expandedLogGroups,
+      boxed: true,
+    })}`
 }
 
 function overviewView() {

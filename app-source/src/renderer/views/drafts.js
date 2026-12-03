@@ -43,8 +43,8 @@ function buildDraftCardHtml(d) {
   const sendBlockedByState = isFrozen || Boolean(snap.stateSet.global_safety_breaker) || Boolean(snap.stateSet.cost_budget_100) || Boolean(snap.stateSet.quota_passive_capped)
   const modeLabel = d.effectiveMode ? (d.effectiveMode === 'full' ? '全面' : '经济') : ''
   const modeTierBadge = (modeLabel || d.mediaTier)
-    ? `<span class="pill ${d.effectiveMode === 'full' ? 'is-mode-full' : 'is-mode-economy'}">${esc([modeLabel, d.mediaTier].filter(Boolean).join(' · '))}</span>`
-    : ''
+    ? `<span class="pill ${d.effectiveMode === 'full' ? 'is-mode-full' : 'is-mode-economy'}">${esc([modeLabel, d.mediaTier, d.mood === 'low' ? 'mood:low' : ''].filter(Boolean).join(' · '))}</span>`
+    : (d.mood === 'low' ? '<span class="pill">mood:low</span>' : '')
 
   return `
     <div class="card${isHighlighted ? ' is-highlight' : ''}" data-draft-id="${esc(d.id)}">

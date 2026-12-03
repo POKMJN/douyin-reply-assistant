@@ -410,3 +410,132 @@ test('7. 天气/热点/旧入口零引用静态断言', () => {
     }
   }
 })
+
+test('8. 跳过日志去重：同任务同日同原因多次跳过只落 1 条日志且计数正确', async () => {
+  const day1 = new Date('2026-12-02T10:00:00').getTime()
+  const storage = makeMemStorage({
+    contacts: [{ name: '林夕', profile: {}, learning: {} }],
+    automation: {
+      paused: false,
+      sparkTasks: [{ id: 'st-dedup', name: '林夕', time: '09:00', freq: 'daily', enabled: true, lastSentDate: '' }],
+    },
+  })
+  const logs = []
+  const engine = createSparkTaskEngine({
+    storage,
+    ai: { draftSparkTaskMessage: async () => ({ ok: true, text: '在吗', anchors: ['x'] }) },
+    sendMessage: async () => {},
+    hasActivityToday: () => true,
+    log: (type, message, detail) => logs.push({ type, message, detail }),
+  })
+
+  for (let i = 0; i < 5; i += 1) {
+    const r = await engine.tick(day1 + i * 60000)
+    assert.equal(r.results[0].status, 'skipped')
+    assert.equal(r.results[0].skipCount, i + 1)
+    assert.equal(r.results[0].logEmitted, i === 0)
+  }
+
+  const skipLogs = logs.filter((l) => l.type === 'spark_task_skipped')
+  assert.equal(skipLogs.length, 1, '同任务同日同原因 5 次跳过只写 1 条日志')
+  assert.equal(skipLogs[0].detail.reason, 'activity_today')
+  const stats = engine.getSkipStats()
+  assert.equal(stats.entries[`st-dedup|${localDateKey(day1)}|activity_today`].count, 5)
+})
+
+test('9. 跳过日志去重：不同原因分开记、sent/failed/rejected 照常逐条记', async () => {
+  const day1 = new Date('2026-12-02T10:00:00').getTime()
+  const storage = makeMemStorage({
+    contacts: [{ name: '林夕', profile: {}, learning: {} }],
+    automation: {
+      paused: false,
+      aiDisabledContacts: [],
+      sparkTasks: [{ id: 'st-multi', name: '林夕', time: '09:00', freq: 'daily', enabled: true, lastSentDate: '' }],
+    },
+  })
+  const logs = []
+  let active = true
+  let draftMode = 'empty'
+  const engine = createSparkTaskEngine({
+    storage,
+    ai: {
+      draftSparkTaskMessage: async () => {
+        if (draftMode === 'empty') return null
+        if (draftMode === 'invalid') return { ok: true, text: '在吗', anchors: ['天幕'] }
+        return { ok: true, text: '周末露营天幕搭起来试了吗？', anchors: ['露营天幕'] }
+      },
+    },
+    sendMessage: async () => { throw new Error('MOCK_NET_ERR') },
+    hasActivityToday: () => active,
+    log: (type, message, detail) => logs.push({ type, message, detail }),
+  })
+
+  // 原因1：activity_today（跑两次只落 1 条）
+  await engine.tick(day1)
+  await engine.tick(day1 + 1000)
+  assert.equal(logs.filter((l) => l.type === 'spark_task_skipped' && l.detail.reason === 'activity_today').length, 1)
+
+  // 原因2：ai_disabled（跑两次只落 1 条）
+  active = false
+  storage.update({ automation: { ...storage.get().automation, aiDisabledContacts: ['林夕'] } })
+  await engine.tick(day1 + 2000)
+  await engine.tick(day1 + 3000)
+  assert.equal(logs.filter((l) => l.type === 'spark_task_skipped' && l.detail.reason === 'ai_disabled').length, 1)
+
+  // 原因3：empty_draft（跑两次只落 1 条）
+  storage.update({ automation: { ...storage.get().automation, aiDisabledContacts: [] } })
+  await engine.tick(day1 + 4000)
+  await engine.tick(day1 + 5000)
+  assert.equal(logs.filter((l) => l.type === 'spark_task_draft_skipped' && l.detail.reason === 'empty_draft').length, 1)
+
+  // rejected 与 failed 照常逐条记
+  draftMode = 'invalid'
+  await engine.tick(day1 + 6000)
+  await engine.tick(day1 + 7000)
+  assert.equal(logs.filter((l) => l.type === 'spark_task_rejected').length, 2)
+
+  draftMode = 'valid'
+  await engine.tick(day1 + 8000)
+  await engine.tick(day1 + 9000)
+  assert.equal(logs.filter((l) => l.type === 'spark_task_failed').length, 2)
+})
+
+test('10. 跳过日志去重：跨日重新记且昨日计数清零', async () => {
+  const day1 = new Date('2026-12-02T10:00:00').getTime()
+  const day2 = new Date('2026-12-03T10:00:00').getTime()
+  const day1Key = localDateKey(day1)
+  const day2Key = localDateKey(day2)
+  const storage = makeMemStorage({
+    contacts: [{ name: '林夕', profile: {}, learning: {} }],
+    automation: {
+      paused: false,
+      sparkTasks: [{ id: 'st-day', name: '林夕', time: '09:00', freq: 'daily', enabled: true, lastSentDate: '' }],
+    },
+  })
+  const logs = []
+  const engine = createSparkTaskEngine({
+    storage,
+    ai: { draftSparkTaskMessage: async () => null },
+    sendMessage: async () => {},
+    hasActivityToday: () => true,
+    log: (type, message, detail) => logs.push({ type, message, detail }),
+  })
+
+  // Day 1: 跳过 3 次 → 1 条日志，计数 3
+  await engine.tick(day1)
+  await engine.tick(day1 + 1000)
+  await engine.tick(day1 + 2000)
+  assert.equal(logs.filter((l) => l.type === 'spark_task_skipped').length, 1)
+  assert.equal(engine.getSkipStats().entries[`st-day|${day1Key}|activity_today`].count, 3)
+
+  // Day 2: 跨日清空旧计数并重新记 1 条新日志，计数从 1 开始
+  await engine.tick(day2)
+  await engine.tick(day2 + 1000)
+  const skipLogs = logs.filter((l) => l.type === 'spark_task_skipped')
+  assert.equal(skipLogs.length, 2)
+  assert.equal(skipLogs[1].detail.date, day2Key)
+  const statsDay2 = engine.getSkipStats()
+  assert.equal(statsDay2.date, day2Key)
+  assert.equal(statsDay2.entries[`st-day|${day1Key}|activity_today`], undefined, '跨日后前一日运行态计数应清零')
+  assert.equal(statsDay2.entries[`st-day|${day2Key}|activity_today`].count, 2)
+})

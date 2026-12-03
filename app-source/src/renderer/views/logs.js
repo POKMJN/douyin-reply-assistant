@@ -21,18 +21,12 @@ function logsList() {
     }
     return true
   })
-  if (!filtered.length) return '<div class="empty">没有匹配的记录</div>'
-  return `<div class="g-list">
-    ${filtered.map((entry) => `
-      <div class="log-item g-row" style="flex-direction:column;align-items:stretch;gap:2px">
-        <div class="log-head">
-          <span class="log-type">${esc(LOG_LABELS[entry.type] || entry.type)}</span>
-          <span class="log-time">${fmtTime(entry.at)}</span>
-        </div>
-        <div>${esc(entry.message || '')}</div>
-        ${entry.detail && Object.keys(entry.detail).length ? `<div class="log-detail">${esc(JSON.stringify(entry.detail).slice(0, 300))}</div>` : ''}
-      </div>`).join('')}
-  </div>`
+  return renderLogGroupListHtml(filtered, {
+    limit: S.logVisibleGroups || 50,
+    emptyText: '没有匹配的记录',
+    showLoadMore: true,
+    expandedMap: S.expandedLogGroups,
+  })
 }
 
 function logsView() {
