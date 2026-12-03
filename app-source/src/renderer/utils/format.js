@@ -15,6 +15,7 @@ const LOG_LABELS = {
   media_text_fallback: '媒体转文本', media_skipped: '媒体跳过', media_audio_transcribed: '音频已转写', media_audio_unavailable: '音频不可用', audio_transcription_failed: '转写失败', ai_media_analysis_failed: '媒体理解失败', ai_media_analysis_unavailable: '媒体理解不可用', video_unreadable: '视频不可读', media_captured: '媒体已捕获', video_public_context_ready: '视频上下文就绪',
   language_learned: '会话学习', ai_facts_mined: '长期记忆更新', ai_topic_summarized: '话题状态更新',
   spark_sent: '问候已发送', spark_fill_skipped: '问候跳过', spark_fill_failed: '问候失败', ai_spark_draft: '问候文案', ai_spark_fallback: '问候回退',
+  spark_task_sent: '续火花已发', spark_task_skipped: '续火花跳过', spark_task_draft_skipped: '续火花无文案', spark_task_rejected: '续火花拦截', spark_task_failed: '续火花失败', spark_task_scan_error: '续火花异常', spark_task_draft_opener_rejected: '续火花开场拦截', spark_task_draft_fabrication_rejected: '续火花防编造拦截',
   ai_companion_draft: '伴聊草稿', companion_sent: '伴聊已发送', companion_error: '伴聊失败',
   verification_required: '需要安全验证', verification_cleared: '验证已通过',
   memory_hygiene: '内存自动优化',

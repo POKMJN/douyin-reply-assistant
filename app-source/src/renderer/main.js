@@ -89,6 +89,9 @@ function refreshDynamic() {
     patchSlot('drafts-tabs-header', draftsTabsHeaderHtml())
     patchSlot('drafts-proactive-shell', draftsProactiveShellHtml())
     patchDraftsIncremental()
+  } else if (S.section === 'tasks') {
+    patchSlot('tasks-spark-list', tasksSparkListHtml())
+    patchSlot('tasks-queue-logs', tasksQueueLogsHtml())
   } else if (S.section === 'logs') {
     patchContainer('logs-list', logsList())
   } else if (S.section === 'settings') {
@@ -290,6 +293,35 @@ const ACTIONS = {
     list.has(name) ? list.delete(name) : list.add(name)
     await saveState({ automation: { ...S.data.automation, blacklist: [...list] } })
     render()
+  },
+  async 'spark-task-add'() {
+    const name = String(document.getElementById('spark-task-name')?.value || '').trim()
+    const time = String(document.getElementById('spark-task-time')?.value || '09:00').trim()
+    const freq = document.getElementById('spark-task-freq')?.value === 'everyOtherDay' ? 'everyOtherDay' : 'daily'
+    if (!name) throw new Error('请选择联系人')
+    if (!/^\d{2}:\d{2}$/.test(time)) throw new Error('请选择有效时间（HH:MM）')
+    const cur = Array.isArray(S.data.automation?.sparkTasks) ? S.data.automation.sparkTasks : []
+    const task = {
+      id: `st-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      time,
+      freq,
+      enabled: true,
+      lastSentDate: '',
+    }
+    await saveState({ automation: { ...S.data.automation, sparkTasks: [...cur, task] } }, true)
+    showNotice(`已添加 ${name} 的续火花任务`)
+  },
+  async 'spark-task-toggle'({ id }) {
+    const cur = Array.isArray(S.data.automation?.sparkTasks) ? S.data.automation.sparkTasks : []
+    const next = cur.map((t) => (t && t.id === id ? { ...t, enabled: !t.enabled } : t))
+    await saveState({ automation: { ...S.data.automation, sparkTasks: next } }, true)
+  },
+  async 'spark-task-delete'({ id }) {
+    const cur = Array.isArray(S.data.automation?.sparkTasks) ? S.data.automation.sparkTasks : []
+    const next = cur.filter((t) => t && t.id !== id)
+    await saveState({ automation: { ...S.data.automation, sparkTasks: next } }, true)
+    showNotice('已删除续火花任务')
   },
   'toggle-profile-edit'() { S.profileEditing = !S.profileEditing; render() },
   'toggle-drawer'() {
