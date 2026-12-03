@@ -51,6 +51,7 @@ const defaults = {
     proactiveLockReason: '',
     proactiveChat: { enabled: false, maxPerDay: 2, windowStart: '10:00', windowEnd: '22:00', minIntervalMinutes: 180, sendToDraft: false },
     proactive: { ...DEFAULT_PROACTIVE_SETTINGS },
+    moodLowTest: { enabled: true },
   },
 }
 
@@ -196,6 +197,10 @@ function migrateLegacy(input) {
       proactive: {
         ...defaults.settings.proactive,
         ...(isPlainObject(cleanSettings.proactive) ? cleanSettings.proactive : {}),
+      },
+      moodLowTest: {
+        ...defaults.settings.moodLowTest,
+        ...(isPlainObject(cleanSettings.moodLowTest) ? cleanSettings.moodLowTest : {}),
       },
     },
   }

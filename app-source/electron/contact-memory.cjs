@@ -350,6 +350,27 @@ function emptyTierSignals() {
   }
 }
 
+function emptyMoodLowState() {
+  return {
+    lastDate: '',
+    lastReplyWasLow: false,
+    lastUsedAt: '',
+  }
+}
+
+function normalizeMoodLowState(raw = {}) {
+  if (!raw || typeof raw !== 'object') return emptyMoodLowState()
+  const lastDate = typeof raw.lastDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.lastDate.trim())
+    ? raw.lastDate.trim()
+    : ''
+  const lastUsedAt = typeof raw.lastUsedAt === 'string' ? raw.lastUsedAt : ''
+  return {
+    lastDate,
+    lastReplyWasLow: Boolean(raw.lastReplyWasLow),
+    lastUsedAt,
+  }
+}
+
 function emptyContactMemory(contact = {}) {
   return {
     version: 2,
@@ -364,6 +385,7 @@ function emptyContactMemory(contact = {}) {
     facts: [],
     emotion: emptyEmotionState(),
     emotionBreaker: emptyEmotionBreaker(),
+    moodLow: emptyMoodLowState(),
     relationship_tier: 'stranger',
     tier_locked: false,
     tierSignals: emptyTierSignals(),
@@ -862,6 +884,7 @@ function normalizeContactMemory(raw = {}, contact = {}, { now = Date.now(), prun
     facts: normalizeMemoryList(raw?.facts, MEMORY_LIMITS.factsMax, MEMORY_LIMITS.itemMaxChars, { now, fallbackAt, pruneExpired }),
     emotion: normalizeEmotionState(raw?.emotion, now),
     emotionBreaker: normalizeEmotionBreaker(raw?.emotionBreaker),
+    moodLow: normalizeMoodLowState(raw?.moodLow),
     relationship_tier: RELATIONSHIP_TIERS.includes(raw?.relationship_tier) ? raw.relationship_tier : 'stranger',
     tier_locked: Boolean(raw?.tier_locked),
     tierSignals: normalizeTierSignals(raw?.tierSignals),
@@ -1559,6 +1582,7 @@ class ContactMemoryStore {
       facts: [...current.facts, ...(patch.facts || [])],
       emotion: patch.emotion || current.emotion,
       emotionBreaker: patch.emotionBreaker || current.emotionBreaker,
+      moodLow: patch.moodLow ? normalizeMoodLowState(patch.moodLow) : current.moodLow,
       relationship_tier: patch.relationship_tier || current.relationship_tier,
       tier_locked: patch.tier_locked !== undefined ? Boolean(patch.tier_locked) : current.tier_locked,
       tierSignals: patch.tierSignals || current.tierSignals,
@@ -1577,6 +1601,7 @@ class ContactMemoryStore {
     hardSignals = null,
     windowMessages = null,
     incomingMeta = {},
+    moodLowUsed = false,
   } = {}) {
     if (isPublicComment || isPublicCommentContext(contact)) return null
     const key = contactKeyOf(contact)
@@ -1640,6 +1665,18 @@ class ContactMemoryStore {
       nextBreaker = { ...nextBreaker, ...side }
     }
 
+    const prevMoodLow = normalizeMoodLowState(current.moodLow)
+    const nextMoodLow = moodLowUsed
+      ? {
+          lastDate: localDateStr(now),
+          lastReplyWasLow: true,
+          lastUsedAt: new Date(now).toISOString(),
+        }
+      : {
+          ...prevMoodLow,
+          lastReplyWasLow: false,
+        }
+
     return this.update(contact, {
       callName: rulePatch.callName || current.callName,
       mentionedEvents: [...(rulePatch.mentionedEvents || []), ...extraEvents],
@@ -1649,10 +1686,23 @@ class ContactMemoryStore {
       facts: [...(rulePatch.facts || []), ...verifiedDeltaFacts],
       emotion: emotionRes.emotion,
       emotionBreaker: nextBreaker,
+      moodLow: nextMoodLow,
       relationship_tier: tierRes.relationship_tier,
       tier_locked: tierRes.tier_locked,
       tierSignals: tierRes.tierSignals,
     }, now)
+  }
+
+  /** 仅记录情绪同频测试使用状态（用于长期记忆关闭时仍保持每日/连续频率上限） */
+  recordMoodLowUsage(contact, { used = false, now = Date.now() } = {}) {
+    const key = contactKeyOf(contact)
+    if (!key || isPublicCommentContext(contact)) return null
+    const current = this.read(contact, { now })
+    const prevMoodLow = normalizeMoodLowState(current.moodLow)
+    const nextMoodLow = used
+      ? { lastDate: localDateStr(now), lastReplyWasLow: true, lastUsedAt: new Date(now).toISOString() }
+      : { ...prevMoodLow, lastReplyWasLow: false }
+    return this.update(contact, { moodLow: nextMoodLow }, now)
   }
 
   /** 仅更新情绪与熔断状态（不记新轮次，用于入站命中红线或无回复场景） */
@@ -1795,6 +1845,8 @@ module.exports = {
   resolveMemoryDir,
   contactMemoryFileName,
   emptyContactMemory,
+  emptyMoodLowState,
+  normalizeMoodLowState,
   normalizeContactMemory,
   extractMemoryFromTurn,
   mergeFactsIntoMemory,

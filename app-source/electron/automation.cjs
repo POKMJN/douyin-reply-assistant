@@ -595,6 +595,7 @@ const normalizeHistoryMessage = (item) => {
   if (item?.effectiveMode) base.effectiveMode = item.effectiveMode
   if (item?.modeSource) base.modeSource = item.modeSource
   if (item?.mediaTier) base.mediaTier = item.mediaTier
+  if (item?.mood) base.mood = item.mood
   return base
 }
 
@@ -2863,6 +2864,7 @@ class DouyinService {
     if (options.effectiveMode) msgEntry.effectiveMode = options.effectiveMode
     if (options.modeSource) msgEntry.modeSource = options.modeSource
     if (options.mediaTier) msgEntry.mediaTier = options.mediaTier
+    if (options.mood) msgEntry.mood = options.mood
     // 对话历史保留全部消息（含 AI 生成的），仅用于提供聊天语境
     const messages = mergeMessageHistory(current.learning?.messages, [msgEntry])
     // 风格统计只吸收真人消息：对方的发言、以及本人手动发送/配置的回复；
@@ -3300,8 +3302,9 @@ class DouyinService {
       effectiveMode: metadata.effectiveMode || '',
       modeSource: metadata.modeSource || '',
       mediaTier: metadata.mediaTier || '',
+      mood: metadata.mood || '',
     })
-    this.log('message_sent', `Sent a message to ${name}`, { name, text: normalized, source: metadata.source || 'manual', ai: Boolean(metadata.ai), model: metadata.model || '', provider: metadata.provider || '', aiLabel: metadata.aiLabel || '', effectiveMode: metadata.effectiveMode || '', modeSource: metadata.modeSource || '', mediaTier: metadata.mediaTier || '' })
+    this.log('message_sent', `Sent a message to ${name}`, { name, text: normalized, source: metadata.source || 'manual', ai: Boolean(metadata.ai), model: metadata.model || '', provider: metadata.provider || '', aiLabel: metadata.aiLabel || '', effectiveMode: metadata.effectiveMode || '', modeSource: metadata.modeSource || '', mediaTier: metadata.mediaTier || '', mood: metadata.mood || '' })
     return { ok: true }
   }
 
@@ -3863,15 +3866,15 @@ class DouyinService {
         // 草稿模式：AI 生成的回复进入草稿列表等待人工确认
         if (settings.aiReplyDraftOnly === true) {
           const drafts = [...(this.storage.get().pendingDrafts || [])]
-          drafts.unshift({ id: Date.now(), at: new Date().toISOString(), name: contact.name, text: replyText + (aiDraft?.text2 ? '\n' + aiDraft.text2 : ''), incoming: String(contact.preview || ''), model: aiDraft?.model || '', provider: aiDraft?.provider || '', effectiveMode: aiDraft?.effectiveMode || '', modeSource: aiDraft?.modeSource || '', mediaTier: aiDraft?.mediaTier || '', status: 'pending' })
+          drafts.unshift({ id: Date.now(), at: new Date().toISOString(), name: contact.name, text: replyText + (aiDraft?.text2 ? '\n' + aiDraft.text2 : ''), incoming: String(contact.preview || ''), model: aiDraft?.model || '', provider: aiDraft?.provider || '', effectiveMode: aiDraft?.effectiveMode || '', modeSource: aiDraft?.modeSource || '', mediaTier: aiDraft?.mediaTier || '', mood: aiDraft?.mood || '', status: 'pending' })
           const capped = drafts.slice(0, 50)
           this.storage.update({ pendingDrafts: capped })
           this.emitEvent('drafts', { drafts: capped })
-          this.log('ai_draft_pending', `已为 ${contact.name} 生成 AI 草稿待确认`, { name: contact.name, text: replyText, effectiveMode: aiDraft?.effectiveMode || '', mediaTier: aiDraft?.mediaTier || '' })
+          this.log('ai_draft_pending', `已为 ${contact.name} 生成 AI 草稿待确认`, { name: contact.name, text: replyText, effectiveMode: aiDraft?.effectiveMode || '', mediaTier: aiDraft?.mediaTier || '', mood: aiDraft?.mood || '' })
           this.markIncomingConsumed(item)
           return 'consumed'
         }
-        const aiMeta = aiAttempted ? { ai: true, source: 'ai', model: aiDraft?.model || '', provider: aiDraft?.provider || '', aiLabel: aiDraft?.aiLabel || '', effectiveMode: aiDraft?.effectiveMode || '', modeSource: aiDraft?.modeSource || '', mediaTier: aiDraft?.mediaTier || '' } : { source: 'rule' }
+        const aiMeta = aiAttempted ? { ai: true, source: 'ai', model: aiDraft?.model || '', provider: aiDraft?.provider || '', aiLabel: aiDraft?.aiLabel || '', effectiveMode: aiDraft?.effectiveMode || '', modeSource: aiDraft?.modeSource || '', mediaTier: aiDraft?.mediaTier || '', mood: aiDraft?.mood || '' } : { source: 'rule' }
         // 拟人延迟：AI 回复不秒回，按长度加 1.5–12 秒随机"打字时间"
         if (aiAttempted) await sleep(humanReplyDelay(replyText))
         await this.sendMessage(contact.name, replyText, aiMeta)

@@ -79,7 +79,8 @@ function chatStreamHtml(contact) {
       const modeText = m.effectiveMode === 'full' ? '全面' : m.effectiveMode === 'economy' ? '经济' : defaultModeLabel
       const tierText = m.mediaTier ? ` · ${esc(m.mediaTier)}` : ''
       const sourceText = m.modeSource === 'contact' ? ' · 联系人' : (m.modeSource === 'budget' ? ' · 预算强制' : '')
-      const trace = isMe ? `${m.model ? esc(m.model) : '我方'} · ${esc(modeText)}${tierText}${sourceText}` : ''
+      const moodText = m.mood === 'low' ? ' · mood:low' : ''
+      const trace = isMe ? `${m.model ? esc(m.model) : '我方'} · ${esc(modeText)}${tierText}${sourceText}${moodText}` : ''
       return `<div class="msg-bubble ${isMe ? 'out' : 'in'}">
         <div>${esc(m.text || '')}</div>
         ${(m.at || trace) ? `<div class="msg-meta tnum">${trace ? `${trace} · ` : ''}${fmtShortTime(m.at)}</div>` : ''}

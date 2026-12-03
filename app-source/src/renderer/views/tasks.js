@@ -48,16 +48,14 @@ function tasksSparkFormHtml() {
 }
 
 function tasksQueueLogsHtml() {
-  const logs = (S.data.logs || []).filter((l) => /spark|auto_skip|auto_recheck|proactive/.test(l.type || '')).slice(0, 8)
-  if (!logs.length) return '<div class="empty" style="padding:16px">暂无队列抢占或跳过记录</div>'
-  return `<div class="g-list" style="border:1px solid var(--border);border-radius:10px;background:var(--panel-2)">
-    ${logs.map((l) => `
-      <div class="g-row compact">
-        <span class="pill">${esc(LOG_LABELS[l.type] || l.type)}</span>
-        <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(l.message || '')}</span>
-        <span class="muted tnum">${fmtShortTime(l.at)}</span>
-      </div>`).join('')}
-  </div>`
+  const logs = (S.data.logs || []).filter((l) => /spark|auto_skip|auto_recheck|proactive/.test(l.type || ''))
+  return renderLogGroupListHtml(logs, {
+    limit: 8,
+    emptyText: '暂无队列抢占或跳过记录',
+    showLoadMore: false,
+    expandedMap: S.expandedLogGroups,
+    boxed: true,
+  })
 }
 
 function tasksView() {

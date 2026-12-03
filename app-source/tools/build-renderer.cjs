@@ -14,6 +14,7 @@ const JS_ORDER = [
   'components/topbar.js',
   'components/rail.js',
   'components/memory-drawer.js',
+  'components/log-list.js',
   'views/overview.js',
   'views/chat.js',
   'views/drafts.js',

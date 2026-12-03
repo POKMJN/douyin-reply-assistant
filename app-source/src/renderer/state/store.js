@@ -20,6 +20,8 @@ const S = {
   notice: null,
   noticeTimer: null,
   logFilter: { type: '', keyword: '' },
+  expandedLogGroups: {},
+  logVisibleGroups: 50,
   providerEditing: null,
   modelOptions: [],
   modelFetchMsg: '',
