@@ -263,15 +263,17 @@ test('5. DouyinService 旧入口仍封死、hasActivityToday 与 shouldSleepChat
     await assert.rejects(() => svc.sendTask('测试', {}), /已永久下线/)
     await assert.rejects(() => svc.sendAiSparkTask('测试', {}), /已永久下线/)
 
-    // hasActivityToday 三源命中校验
+    // hasActivityToday 判据校验：只认真实收发（sendHistory / 对方入站记录）
     assert.equal(svc.hasActivityToday('张三', now), false)
     storage.update({ sendHistory: [{ at: '2026-12-02T01:00:00', name: '张三', kind: 'text' }] })
     assert.equal(svc.hasActivityToday('张三', now), true)
     assert.equal(svc.hasActivityToday('李四', now), false)
+    // 2026-12-03 修复：lastSentPairs / lastSeenPairs 的 at 是整表批量盖戳（非逐条真实时间），
+    // 不再算「当天往来」——以下两条原断言断言的正是被废除的误判行为，故同步改为 false。
     storage.update({ lastSentPairs: [{ at: now.getTime(), name: '李四', text: 'hi' }] })
-    assert.equal(svc.hasActivityToday('李四', now), true)
+    assert.equal(svc.hasActivityToday('李四', now), false, 'lastSentPairs 批量戳不算往来')
     storage.update({ lastSeenPairs: [{ at: now.getTime(), name: '王五', preview: 'hello' }] })
-    assert.equal(svc.hasActivityToday('王五', now), true)
+    assert.equal(svc.hasActivityToday('王五', now), false, 'lastSeenPairs 轮询戳不算往来')
 
     // shouldSleepChatWindow: 新 sparkTasks 距触发 <=10 分钟唤醒，昨天发过的 everyOtherDay 仍休眠，今日已发仍休眠
     assert.equal(
