@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>双视频诱饵竞争测试 - 抖音</title>
+  <meta property="og:title" content="双视频诱饵竞争测试" />
+  <meta property="og:description" content="诱饵占位动画先就绪且在DOM前列，主视频在awemeId容器内更长" />
+  <style>
+    body { margin: 0; font-family: sans-serif; display: flex; gap: 20px; padding: 20px; background: #161823; color: #fff; }
+    .decoy-banner-wrap { width: 320px; flex-shrink: 0; }
+    .decoy-banner-wrap video { width: 320px; height: 560px; display: block; background: #111; object-fit: contain; }
+    .main-player-wrap { width: 300px; flex-shrink: 0; }
+    .main-player-wrap video { width: 300px; height: 520px; display: block; background: #111; object-fit: contain; }
+  </style>
+</head>
+<body>
+  <!-- 诱饵占位视频：DOM 在前、面积更大、文件小且先加载就绪，无 awemeId 容器 -->
+  <div class="decoy-banner-wrap" data-e2e="loading-decoy">
+    <video id="decoy-video" src="./decoy-sample.mp4" autoplay muted playsinline preload="auto"></video>
+  </div>
+
+  <!-- 主视频：容器含 awemeId、更长（6.52s），DOM 在后且延迟加载 -->
+  <div id="video_7713916227362429513" data-e2e="feed-active-video" class="main-player-wrap">
+    <video id="main-work-video" src="./work-long-sample.mp4" controls muted playsinline preload="auto"></video>
+  </div>
+</body>
+</html>

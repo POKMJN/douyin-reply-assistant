@@ -4,6 +4,7 @@
 // - 钱闸（cost_budget_gate）与条数闸（quota_gate）完全分离计量；条数闸绝不参与模式切换与降档。
 const fs = require('node:fs')
 const path = require('node:path')
+const { GlobalMonthlyBudgetLedger } = require('./global-budget.cjs')
 
 const DEFAULT_PRICING_PATH = path.resolve(__dirname, '..', 'pricing.json')
 
@@ -71,10 +72,12 @@ function computeDailyWorkingLimit({ pricing = loadPricingConfig(), settings = {}
 }
 
 class CostGate {
-  constructor(storage, { pricingPath = DEFAULT_PRICING_PATH, onUsageRecorded = null } = {}) {
+  constructor(storage, { pricingPath = DEFAULT_PRICING_PATH, onUsageRecorded = null, globalBudget = null, globalBudgetPath = '', accountId = '' } = {}) {
     this.storage = storage
     this.pricingPath = pricingPath
     this.pricing = loadPricingConfig(pricingPath)
+    this.accountId = String(accountId || '').trim()
+    this.globalBudget = globalBudget || (globalBudgetPath ? new GlobalMonthlyBudgetLedger({ filePath: globalBudgetPath, monthlyBudgetUsd: this.pricing?.budget?.monthlyBudgetUsd ?? 5 }) : null)
     this._usageListeners = new Set()
     if (typeof onUsageRecorded === 'function') this._usageListeners.add(onUsageRecorded)
   }
@@ -142,6 +145,9 @@ class CostGate {
 
     if (changed) {
       this.storage.update({ costLedger: ledger })
+      if (monthRolled && this.globalBudget && this.accountId) {
+        this.globalBudget.syncAccount(this.accountId, 0, { now: nowMs })
+      }
       if (dayRolled && !skipLog) {
         this.storage.addLog?.({
           type: 'cost_gate_daily_reset',
@@ -181,11 +187,14 @@ class CostGate {
     const monthlyHit = monthUsd >= monthlyBudgetUsd
     const rawRealLevel = monthlyHit ? 100 : (dailyPct >= 100 ? 100 : dailyPct)
 
+    const globalSnap = this.globalBudget ? this.globalBudget.getSnapshot({ now, monthlyBudgetUsd }) : null
+    const combinedRealLevel = globalSnap ? Math.max(rawRealLevel, globalSnap.globalBudgetLevel) : rawRealLevel
+
     // 生产路径仅由真实账本花费推导水位；仅测试/试运行显式传入 overrideBudgetLevel 时可覆盖
     const explicitLevel = overrideBudgetLevel !== undefined ? Number(overrideBudgetLevel) : null
     const baseLevel = explicitLevel !== null && Number.isFinite(explicitLevel)
       ? Math.max(0, explicitLevel)
-      : (gateMode === 'shadow' ? 0 : rawRealLevel)
+      : (gateMode === 'shadow' ? 0 : combinedRealLevel)
 
     const exempt80 = this.isExemptFrom80({ contact, contactTier, now })
     const effectiveLevel = (baseLevel >= 80 && baseLevel < 100 && exempt80) ? 0 : baseLevel
@@ -208,6 +217,13 @@ class CostGate {
       unexemptBudgetLevel: baseLevel,
       byModel: ledger.byModel || {},
       byModule: ledger.byModule || {},
+      ...(globalSnap ? {
+        globalMonthUsd: globalSnap.totalMonthUsd,
+        globalMonthlyBudgetUsd: globalSnap.monthlyBudgetUsd,
+        globalMonthPct: globalSnap.globalMonthPct,
+        globalBudgetLevel: globalSnap.globalBudgetLevel,
+        globalMonthlyHit: globalSnap.haltHit,
+      } : {}),
     }
   }
 
@@ -270,13 +286,16 @@ class CostGate {
 
     const dailyLimit = computeDailyWorkingLimit({ pricing: this.pricing, settings, ledger })
     const monthlyBudgetUsd = Math.max(0.01, Number(settings.monthlyBudgetUsd ?? this.pricing?.budget?.monthlyBudgetUsd ?? 5) || 5)
-    const hit100 = ledger.todayUsd >= dailyLimit || ledger.monthUsd >= monthlyBudgetUsd
+    const globalSnap = this.globalBudget
+      ? this.globalBudget.syncAccount(this.accountId || 'default', ledger.monthUsd, { now, monthlyBudgetUsd })
+      : null
+    const hit100 = ledger.todayUsd >= dailyLimit || ledger.monthUsd >= monthlyBudgetUsd || Boolean(globalSnap?.haltHit)
     if (gateMode === 'enforced' && hit100 && ledger.haltAlertDate !== today) {
       ledger.haltAlertDate = today
       this.storage.addLog?.({
         type: 'budget_halt',
-        message: `今日成本闸已触顶（日耗 $${ledger.todayUsd.toFixed(4)} / $${dailyLimit.toFixed(2)}，月耗 $${ledger.monthUsd.toFixed(4)} / $${monthlyBudgetUsd.toFixed(2)}），已停新视觉调用并降格 M4`,
-        detail: { todayUsd: ledger.todayUsd, dailyLimit, monthUsd: ledger.monthUsd, monthlyBudgetUsd },
+        message: `今日成本闸已触顶（日耗 $${ledger.todayUsd.toFixed(4)} / $${dailyLimit.toFixed(2)}，月耗 $${ledger.monthUsd.toFixed(4)} / $${monthlyBudgetUsd.toFixed(2)}${globalSnap ? `，全局月耗 $${globalSnap.totalMonthUsd.toFixed(4)}` : ''}），已停新视觉调用并降格 M4`,
+        detail: { todayUsd: ledger.todayUsd, dailyLimit, monthUsd: ledger.monthUsd, monthlyBudgetUsd, ...(globalSnap ? { globalMonthUsd: globalSnap.totalMonthUsd } : {}) },
       })
     }
 

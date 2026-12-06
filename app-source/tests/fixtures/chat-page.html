@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>抖音私信离线测试页</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: sans-serif; display: flex; height: 100vh; width: 100vw; }
+    .conversationConversationListwrapper { width: 280px; border-right: 1px solid #ddd; overflow-y: auto; }
+    .conversationConversationItemwrapper { padding: 12px; border-bottom: 1px solid #eee; cursor: pointer; }
+    .conversationConversationItemwrapper.active { background: #eef5ff; }
+    .rightPanel { flex: 1; display: flex; flex-direction: column; }
+    .imChatHeader { height: 52px; padding: 14px 16px; border-bottom: 1px solid #ddd; font-weight: bold; }
+    .messageList { flex: 1; padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+    .MessageBoxContentrowBox { display: flex; width: 100%; }
+    .MessageBoxContentrowBox.from-me { justify-content: flex-end; }
+    .MessageItemTextcontainer { max-width: 65%; padding: 8px 12px; border-radius: 8px; background: #f2f3f5; }
+    .MessageItemTextisFromMe { background: #d6e8ff; }
+    .messageEditorimChatEditorContainer { display: flex; padding: 10px; border-top: 1px solid #ddd; gap: 8px; align-items: center; }
+    .editorBox { flex: 1; min-height: 36px; border: 1px solid #ccc; padding: 6px 10px; border-radius: 6px; }
+    .messageMsgInputpublishBtn { padding: 8px 16px; background: #fe2c55; color: #fff; border: none; border-radius: 6px; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div class="conversationConversationListwrapper" id="conv-list">
+    <div class="conversationConversationItemwrapper active" aria-selected="true" data-name="测试好友A">
+      <div>测试好友A</div>
+      <div class="ConversationItemHinttextBox">今天吃什么呀</div>
+      <div class="ConversationItemtime">刚刚</div>
+      <div class="unread" aria-label="未读1">1</div>
+    </div>
+    <div class="conversationConversationItemwrapper" aria-selected="false" data-name="测试好友B">
+      <div>测试好友B</div>
+      <div class="ConversationItemHinttextBox">分享[视频]</div>
+      <div class="ConversationItemtime">10:20</div>
+    </div>
+  </div>
+  <div class="rightPanel">
+    <div class="imChatHeader" id="chat-header">测试好友A</div>
+    <div class="messageList" id="msg-list"></div>
+    <div class="messageEditorimChatEditorContainer">
+      <div class="editorBox" contenteditable="true" data-placeholder="发送消息..." id="chat-editor"></div>
+      <button class="messageMsgInputpublishBtn e2e-send-msg-btn" type="button" id="send-btn">发送</button>
+    </div>
+  </div>
+  <script>
+    const DATA = {
+      '测试好友A': [
+        { role: 'other', text: '在吗' },
+        { role: 'me', text: '在的呀' },
+        { role: 'other', text: '今天吃什么呀' }
+      ],
+      '测试好友B': [
+        { role: 'other', text: '看看这个猫视频' }
+      ]
+    };
+    let activeName = '测试好友A';
+    function renderMessages() {
+      const list = document.getElementById('msg-list');
+      list.innerHTML = '';
+      for (const m of DATA[activeName] || []) {
+        const row = document.createElement('div');
+        row.className = 'MessageBoxContentrowBox ' + (m.role === 'me' ? 'from-me' : 'from-other');
+        const bubble = document.createElement('div');
+        bubble.className = 'MessageItemTextcontainer ' + (m.role === 'me' ? 'MessageItemTextisFromMe' : 'other');
+        bubble.innerText = m.text;
+        row.appendChild(bubble);
+        list.appendChild(row);
+      }
+    }
+    document.querySelectorAll('.conversationConversationItemwrapper').forEach((item) => {
+      item.addEventListener('click', () => {
+        document.querySelectorAll('.conversationConversationItemwrapper').forEach((n) => {
+          n.classList.remove('active');
+          n.setAttribute('aria-selected', 'false');
+        });
+        item.classList.add('active');
+        item.setAttribute('aria-selected', 'true');
+        activeName = item.getAttribute('data-name');
+        document.getElementById('chat-header').innerText = activeName;
+        renderMessages();
+      });
+    });
+    function sendCurrent() {
+      const ed = document.getElementById('chat-editor');
+      const val = (ed.innerText || '').trim();
+      if (!val) return;
+      DATA[activeName].push({ role: 'me', text: val });
+      ed.innerText = '';
+      renderMessages();
+    }
+    document.getElementById('send-btn').addEventListener('click', sendCurrent);
+    document.getElementById('chat-editor').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        sendCurrent();
+      }
+    });
+    renderMessages();
+  </script>
+</body>
+</html>

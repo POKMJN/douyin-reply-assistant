@@ -1380,11 +1380,11 @@ ${ownerMsgsText}
 }
 
 class AiService {
-  constructor(storage, { transport, memoryDir, workCacheFile, pricingPath } = {}) {
+  constructor(storage, { transport, memoryDir, workCacheFile, pricingPath, globalBudget, accountId } = {}) {
     this.storage = storage
     if (transport) this.transport = transport
     this.memory = new ContactMemoryStore({ storage, memoryDir })
-    this.costGate = new CostGate(storage, { pricingPath })
+    this.costGate = new CostGate(storage, { pricingPath, globalBudget, accountId })
     this.workCache = new WorkCacheStore({ storage, cacheFile: workCacheFile })
     this.pricing = loadPricingConfig(pricingPath)
   }

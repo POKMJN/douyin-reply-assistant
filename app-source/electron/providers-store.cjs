@@ -51,4 +51,30 @@ class SharedProvidersStore {
   }
 }
 
-module.exports = { SharedProvidersStore }
+function createSharedProvidersView(baseStorage, getProvidersStore) {
+  const resolveStore = typeof getProvidersStore === 'function' ? getProvidersStore : () => getProvidersStore
+  return {
+    filePath: baseStorage?.filePath,
+    accountDir: baseStorage?.accountDir,
+    memoryDir: baseStorage?.memoryDir,
+    get() {
+      const state = baseStorage.get()
+      const store = resolveStore()
+      return { ...state, providers: store ? store.get() : (state.providers || []) }
+    },
+    update(patch) {
+      const store = resolveStore()
+      if (patch && Object.prototype.hasOwnProperty.call(patch, 'providers')) {
+        const { providers, ...rest } = patch
+        if (rest && Object.keys(rest).length) baseStorage.update(rest)
+        if (store) store.save(providers)
+        return this.get()
+      }
+      baseStorage.update(patch)
+      return this.get()
+    },
+    addLog: (entry) => baseStorage.addLog(entry),
+  }
+}
+
+module.exports = { SharedProvidersStore, createSharedProvidersView }
