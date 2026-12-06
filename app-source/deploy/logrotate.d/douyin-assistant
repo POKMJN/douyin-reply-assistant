@@ -1,0 +1,11 @@
+/var/lib/douyin-assistant/logs/*.log {
+    daily
+    rotate 14
+    compress
+    delaycompress
+    missingok
+    notifempty
+    maxsize 50M
+    copytruncate
+    create 0640 douyin douyin
+}

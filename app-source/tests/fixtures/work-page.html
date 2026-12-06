@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>小橘猫拆快递实录 - 抖音</title>
+  <meta property="og:title" content="小橘猫拆快递实录" />
+  <meta property="og:description" content="刚把快递放到地上它就钻进去了 #萌宠日常" />
+  <style>
+    body { margin: 0; font-family: sans-serif; display: flex; background: #161823; color: #fff; }
+    .player-wrap { padding: 20px; }
+    video { width: 420px; height: 700px; display: block; background: #111; object-fit: contain; }
+    .side-panel { flex: 1; padding: 20px; border-left: 1px solid #333; }
+    [data-e2e="comment-list"] { height: 420px; overflow-y: auto; margin-top: 12px; }
+    [data-e2e="comment-item"] { padding: 10px 8px; border-bottom: 1px solid #2a2c38; }
+    [data-e2e="comment-username"] { font-weight: bold; color: #bbb; font-size: 13px; }
+    [data-e2e="comment-content"] { margin-top: 4px; font-size: 14px; }
+    [data-e2e="comment-like-count"] { margin-top: 4px; font-size: 12px; color: #888; }
+  </style>
+</head>
+<body>
+  <div class="player-wrap">
+    <video id="work-video" src="./work-sample.mp4" controls muted playsinline preload="auto"></video>
+  </div>
+  <div class="side-panel">
+    <div data-e2e="video-author-name">橘猫饲养员</div>
+    <div data-e2e="video-desc">刚把快递放到地上它就钻进去了 #萌宠日常</div>
+    <button data-e2e="feed-comment-icon" type="button" onclick="onCommentClick()">评论 4</button>
+    <div data-e2e="comment-list" id="comment-list">
+      <div data-e2e="comment-item">
+        <div data-e2e="comment-username">DOM用户甲</div>
+        <div data-e2e="comment-content">小猫钻箱子太可爱啦</div>
+        <div data-e2e="comment-like-count">88</div>
+      </div>
+      <div data-e2e="comment-item">
+        <div data-e2e="comment-username">DOM用户乙</div>
+        <div data-e2e="comment-content">我家猫也只玩纸箱不玩玩具</div>
+        <div data-e2e="comment-like-count">34</div>
+      </div>
+      <div data-e2e="comment-item">
+        <div data-e2e="comment-username">DOM用户丙</div>
+        <div data-e2e="comment-content">这毛色好顺滑</div>
+        <div data-e2e="comment-like-count">12</div>
+      </div>
+    </div>
+  </div>
+  <script>
+    function onCommentClick() {
+      if (window.__apiCommentsUrl) {
+        fetch(window.__apiCommentsUrl).catch(() => {});
+      }
+    }
+  </script>
+</body>
+</html>

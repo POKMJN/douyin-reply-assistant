@@ -1,0 +1,26 @@
+[Unit]
+Description=Douyin Reply Assistant Server Daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=douyin
+Group=douyin
+WorkingDirectory=/opt/douyin-assistant/current
+ExecStart=/usr/bin/node /opt/douyin-assistant/current/server/daemon.cjs --config /etc/douyin-assistant/config.json
+KillMode=control-group
+Restart=always
+RestartSec=5
+MemoryHigh=1.8G
+MemoryMax=2.5G
+Environment=NODE_ENV=production
+Environment=TZ=Asia/Shanghai
+Environment=DOUYIN_DATA_DIR=/var/lib/douyin-assistant
+EnvironmentFile=-/etc/douyin-assistant/env
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=douyin-assistant
+
+[Install]
+WantedBy=multi-user.target

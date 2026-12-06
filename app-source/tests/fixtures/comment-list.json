@@ -1,0 +1,50 @@
+{
+  "status_code": 0,
+  "has_more": 0,
+  "total": 4,
+  "comments": [
+    {
+      "cid": "7580001001",
+      "text": "这只小猫拆箱也太积极了吧，尾巴都翘上天了",
+      "digg_count": 326,
+      "stick_label": "置顶",
+      "is_author": false,
+      "is_author_digged": true,
+      "user": {
+        "nickname": "吸猫专业户",
+        "sec_uid": "MS4wLjABAAAA_cat_01"
+      }
+    },
+    {
+      "cid": "7580001002",
+      "text": "谢谢大家喜欢，这箱子它已经霸占三天了",
+      "digg_count": 145,
+      "is_author": true,
+      "label_text": "作者",
+      "user": {
+        "nickname": "橘猫饲养员",
+        "sec_uid": "MS4wLjABAAAA_author_01"
+      }
+    },
+    {
+      "cid": "7580001003",
+      "text": "同款纸箱求链接哈哈",
+      "digg_count": 42,
+      "is_author": false,
+      "user": {
+        "nickname": "路过的铲屎官",
+        "sec_uid": "MS4wLjABAAAA_cat_02"
+      }
+    },
+    {
+      "cid": "7580001004",
+      "text": "最后钻进去那一刻简直萌化了",
+      "digg_count": 19,
+      "is_author": false,
+      "user": {
+        "nickname": "晚安小橘",
+        "sec_uid": "MS4wLjABAAAA_cat_03"
+      }
+    }
+  ]
+}
