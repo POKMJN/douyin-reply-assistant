@@ -993,6 +993,7 @@ message_sent: '发送消息', send_error: '发送失败', send_blocked: '发送�
 auto_skip: '跳过（自己发的）', auto_blocked: '已拉黑跳过', auto_recheck: '暂缓重查', worker_error: '轮询异常', worker_watchdog: '轮询看门狗',
 ai_error: 'AI 调用失败', ai_backoff: 'AI 退避', ai_unavailable: 'AI 不可用', ai_empty: 'AI 空回复', ai_reply_rejected: 'AI 拒发', ai_reply_skipped: 'AI 判断不回复', ai_draft: 'AI 草稿', ai_draft_pending: '草稿待确认', ai_natural_rewrite_failed: '重写失败', ai_provider_failed: '模型切换', ai_provider_cooldown: '模型降级',
 ai_reply_blocked_high_risk: '高风险禁发', ai_memory_delta_dropped: '记忆增量丢弃', mood_low_reply: '低落同频回复',
+topic_warmth_evaluated: '话题冷暖判定', topic_warmth_switch: '话题切换', topic_warmth_emoji_blocked: '纯Emoji拦截', timeline_guard_rewritten: '时间线改写', timeline_guard_rejected: '时间线拦截',
 contact_emotion_breaker_triggered: '熔断触发', contact_emotion_breaker_released: '解除熔断',
 relationship_tier_changed: '档位变更', relationship_tier_locked: '档位锁定',
 proactive_hook_used: '搭话已发出', proactive_hook_dismissed: '搭话忽略', proactive_cooldown_triggered: '搭话降频冷却',
@@ -2835,6 +2836,9 @@ ${settingsModeControlsHtml()}
 </select></div>
 <div class="field"><label>低落情绪同频测试</label><select data-path="settings.moodLowTest.enabled">
 <option value="on" ${st.moodLowTest?.enabled !== false ? 'selected' : ''}>开启（轻度低落回应）</option><option value="off" ${st.moodLowTest?.enabled === false ? 'selected' : ''}>关闭（保持基线）</option>
+</select></div>
+<div class="field"><label>话题冷暖试点（v1.3）</label><select data-path="settings.topicWarmth.enabled">
+<option value="on" ${st.topicWarmth?.enabled !== false ? 'selected' : ''}>开启（仅试点联系人）</option><option value="off" ${st.topicWarmth?.enabled === false ? 'selected' : ''}>关闭（保持基线）</option>
 </select></div>
 <div class="field"><label>免打扰时段</label><select data-path="settings.quietHours">
 <option value="off" ${!st.quietHours ? 'selected' : ''}>关闭</option><option value="on" ${st.quietHours ? 'selected' : ''}>开启</option>

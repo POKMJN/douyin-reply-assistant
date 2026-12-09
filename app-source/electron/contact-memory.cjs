@@ -2,6 +2,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
 const { relativeTimeLabel, FACT_NOISE_RE, factText, cleanTopicSummary } = require('./conversation-engine.cjs')
+const { emptyTopicWarmthState, normalizeTopicWarmthState } = require('./topic-warmth.cjs')
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -386,6 +387,7 @@ function emptyContactMemory(contact = {}) {
     emotion: emptyEmotionState(),
     emotionBreaker: emptyEmotionBreaker(),
     moodLow: emptyMoodLowState(),
+    topicWarmth: emptyTopicWarmthState(),
     relationship_tier: 'stranger',
     tier_locked: false,
     tierSignals: emptyTierSignals(),
@@ -885,6 +887,7 @@ function normalizeContactMemory(raw = {}, contact = {}, { now = Date.now(), prun
     emotion: normalizeEmotionState(raw?.emotion, now),
     emotionBreaker: normalizeEmotionBreaker(raw?.emotionBreaker),
     moodLow: normalizeMoodLowState(raw?.moodLow),
+    topicWarmth: normalizeTopicWarmthState(raw?.topicWarmth),
     relationship_tier: RELATIONSHIP_TIERS.includes(raw?.relationship_tier) ? raw.relationship_tier : 'stranger',
     tier_locked: Boolean(raw?.tier_locked),
     tierSignals: normalizeTierSignals(raw?.tierSignals),
@@ -1583,6 +1586,7 @@ class ContactMemoryStore {
       emotion: patch.emotion || current.emotion,
       emotionBreaker: patch.emotionBreaker || current.emotionBreaker,
       moodLow: patch.moodLow ? normalizeMoodLowState(patch.moodLow) : current.moodLow,
+      topicWarmth: patch.topicWarmth ? normalizeTopicWarmthState(patch.topicWarmth) : current.topicWarmth,
       relationship_tier: patch.relationship_tier || current.relationship_tier,
       tier_locked: patch.tier_locked !== undefined ? Boolean(patch.tier_locked) : current.tier_locked,
       tierSignals: patch.tierSignals || current.tierSignals,
@@ -1703,6 +1707,14 @@ class ContactMemoryStore {
       ? { lastDate: localDateStr(now), lastReplyWasLow: true, lastUsedAt: new Date(now).toISOString() }
       : { ...prevMoodLow, lastReplyWasLow: false }
     return this.update(contact, { moodLow: nextMoodLow }, now)
+  }
+
+  /** 持久化试点联系人话题冷暖与素材/纯Emoji 台账状态 */
+  recordTopicWarmthState(contact, nextTopicWarmth, now = Date.now()) {
+    const key = contactKeyOf(contact)
+    if (!key || isPublicCommentContext(contact)) return null
+    const norm = normalizeTopicWarmthState(nextTopicWarmth)
+    return this.update(contact, { topicWarmth: norm }, now)
   }
 
   /** 仅更新情绪与熔断状态（不记新轮次，用于入站命中红线或无回复场景） */
