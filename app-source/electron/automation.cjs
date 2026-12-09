@@ -6,13 +6,10 @@ const path = require('node:path')
 const { createHash } = require('node:crypto')
 const { spawn } = require('node:child_process')
 const { BrowserWindow, session } = require('electron')
-const { AUTH_COOKIE_NAMES } = require('./browser-driver.cjs')
-const { ElectronBrowserDriver } = require('./electron-driver.cjs')
 const { analyzeLanguageStyle, daysSinceContact, factText, stripAiPrefix } = require('./ai-service.cjs')
 const { shouldAutoReply, dailyMessageKey } = require('./conversation-engine.cjs')
 const { createProactiveEngine, recordOutcome } = require('./proactive-engine.cjs')
 const { createSparkTaskEngine, daysBetweenDateKeys } = require('./spark-task-engine.cjs')
-const { filterIncomingMessageNoise, isUnseenMediaJudgmentReply, DraftDedupStore } = require('./message-noise-filter.cjs')
 
 const CHAT_URL = 'https://www.douyin.com/chat?isPopup=1'
 const PARTITION = 'persist:douyin-account'
@@ -1100,7 +1097,7 @@ function shouldSleepChatWindow({ config = {}, settings = {}, now = new Date() } 
 }
 
 class DouyinService {
-  constructor({ storage, emit, ai, partition, onDailyRollover = null, driver = null }) {
+  constructor({ storage, emit, ai, partition, onDailyRollover = null }) {
     this.storage = storage
     this.emit = emit
     this.ai = ai
@@ -1116,34 +1113,12 @@ class DouyinService {
     this.lastSkipNotice = new Map()
     this.blockedContacts = new Set()
     this.aiBackoff = new Map()
-    this.retryTracker = new Map()
     this.fromMeDeferCount = new Map()
-    this.draftDedup = new DraftDedupStore({
-      windowMs: 5 * 60 * 1000,
-      initialRecords: Array.isArray(this.storage?.get?.()?.draftDedupRecords) ? this.storage.get().draftDedupRecords : [],
-    })
     this.verificationActive = false
     this.lastActivityAt = Date.now() // 最近一次会话有新消息的时间，用于空闲自适应降频
     this._capturedVideoUrl = null
     this._videoDetailIds = new Set()
     this._detailListenerAttached = false
-    this.driver = driver || new ElectronBrowserDriver({
-      partition: this.partition,
-      onVideoUrlCaptured: (url) => { this._capturedVideoUrl = url },
-      onDetailIdCaptured: (found) => {
-        this._videoDetailIds.add(found)
-        if (!this._capturedVideoUrl) this._capturedVideoUrl = 'https://www.douyin.com/video/' + found
-      },
-      onDidFinishLoad: (win) => { this.injectMessageCaptureHook(win) },
-      onWindowClosed: () => { this._detailListenerAttached = false },
-    })
-    this.driver.onRiskSignal?.((signal) => {
-      if (signal && !this.verificationActive) {
-        this.verificationActive = true
-        this.log('verification_required', `检测到抖音风控/异常信号（${signal.kind}:${signal.reason}），已暂停自动回复`, { account: this.partition, signal })
-        this.emitEvent('verification', { required: true, signal })
-      }
-    })
     const savedSeen = (this.storage?.get().lastSeenPairs || []).filter(p => Date.now() - p.at < 86400000)
     savedSeen.forEach(p => this.lastSeen.set(p.name, p.preview))
     const savedPairs = (this.storage?.get().lastSentPairs || []).filter(p => Date.now() - p.at < 86400000)
@@ -1254,18 +1229,11 @@ class DouyinService {
     return this._sparkTaskEngine
   }
 
-  isElectronDriver() {
-    return !this.driver || this.driver.kind === 'electron'
-  }
-
   findFfmpegPath() {
     return findFfmpegPath()
   }
 
   async mediaRequestHeaders(url, win) {
-    if (this.driver?.getRequestHeaders) {
-      return this.driver.getRequestHeaders(url, { window: win || this.window })
-    }
     return mediaRequestHeaders(url, win)
   }
 
@@ -1405,34 +1373,6 @@ class DouyinService {
     const targetAwemeId = (media?.shareUrl || '').match(/(?:modal_id=|\/(?:video|note)\/)(\d+)/)?.[1]
       || (media?.shareUrl || '').match(/\d{18,20}/)?.[0]
       || ''
-    if (!this.isElectronDriver() && hasShareUrl && this.driver?.openWorkPage) {
-      try {
-        const opened = await this.driver.openWorkPage(media.shareUrl, { waitMs: Math.max(1200, Number(options.commentWaitMs || 1500)) })
-        if (opened?.redirectMismatch) {
-          this.log('video_comments_mismatch', `公开页被重定向到其他推荐视频，已放弃读取该页`, { name, targetAwemeId, url: String(opened.url || '').slice(0, 120) })
-          return { videoCommentError: 'video_redirect_mismatch', videoPageUrlFound: true }
-        }
-        let discoveryMedia = null
-        if (Number(options.maxFrames) > 0 && this.driver.captureWorkFrames) {
-          discoveryMedia = await this.driver.captureWorkFrames({ maxFrames: Number(options.maxFrames), awemeId: targetAwemeId }).catch(() => null)
-        }
-        const commentRes = this.driver.readWorkComments
-          ? await this.driver.readWorkComments({ limit, scrolls: Number(options.commentScrolls || 1), waitMs: Number(options.commentWaitMs || 1000) })
-          : {}
-        const normalized = normalizeCommentContext({
-          title: commentRes?.title,
-          description: commentRes?.description,
-          author: commentRes?.author,
-          source: commentRes?.source || media.shareUrl,
-          comments: commentRes?.comments,
-          structuredComments: commentRes?.structuredComments,
-        }, limit)
-        return { ...normalized, discoveryMedia, videoPageUrlFound: true }
-      } catch (error) {
-        this.log('video_comments_unavailable', `${name} 视频评论未读取`, { name, error: error.message })
-        return { videoCommentError: error.message || 'video_comments_unavailable', videoPageUrlFound: true }
-      }
-    }
     const win = hasShareUrl ? this.ensureDiscoveryWindow() : sourceWindow
     if (!win) return {}
     try {
@@ -1664,15 +1604,93 @@ class DouyinService {
   ensureWindow(show = false) {
     if (this.window && !this.window.isDestroyed()) {
       if (show) this.window.show()
-      this.driver?.setChatWindow?.(this.window)
       return this.window
     }
-    if (this.driver?.ensureChatWindowSync) {
-      this._capturedVideoUrl = null
-      this._videoDetailIds = new Set()
-      this.window = this.driver.ensureChatWindowSync({ show })
-      return this.window
+
+    this.window = new BrowserWindow({
+      width: 1180,
+      height: 820,
+      minWidth: 900,
+      minHeight: 620,
+      show,
+      title: '鎶栭煶璐﹀彿鐧诲綍 路 缁０',
+      autoHideMenuBar: true,
+      webPreferences: {
+        partition: this.partition,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        backgroundThrottling: false,
+      },
+    })
+    // Douyin pages sometimes advertise a Windows-only `bytedance:` deep link.
+    // It is not needed for web automation and Windows otherwise shows a Store dialog.
+    // Video/note pages must never replace the chat page in the main window:
+    // opening them there strands the automation on a page with no editor/send
+    // button. Discovery work is delegated to the hidden discovery window instead.
+    const isVideoDetailUrl = (url) => /^https?:\/\/[^/]*douyin\.com\/(?:video|note)\//i.test(String(url || ''))
+    this._capturedVideoUrl = null
+    const captureVideoUrl = (url) => {
+      if (isVideoDetailUrl(url)) {
+        this._capturedVideoUrl = url
+        return true
+      }
+      return false
     }
+    this.window.webContents.on('will-navigate', (event, url) => {
+      if (/^bytedance:/i.test(url) || captureVideoUrl(url)) event.preventDefault()
+    })
+    this.window.webContents.on('will-redirect', (event, url) => {
+      if (/^bytedance:/i.test(url) || captureVideoUrl(url)) event.preventDefault()
+    })
+    this.window.webContents.on('will-frame-navigate', (event, details) => {
+      if (/^bytedance:/i.test(details.url) || captureVideoUrl(details.url)) event.preventDefault()
+    })
+    this.window.webContents.setWindowOpenHandler(({ url }) => {
+      if (/^bytedance:/i.test(url) || captureVideoUrl(url)) return { action: 'deny' }
+      return { action: 'allow' }
+    })
+    // 抖音网页版聊天点击分享卡片后，视频详情通过 XHR 拉取（不导航、也不挂
+    // window 全局变量）。监听详情 API 响应，从 URL 或响应体里提取 aweme_id，
+    // 用于拼公开页地址交给独立 discovery 窗口抓取。
+    this._videoDetailIds = new Set()
+    const captureDetailId = (url) => {
+      const id = String(url || '').match(/aweme_id[=/\-](\d{10,20})|aweme\/v1\/web\/aweme\/detail\/(\d{10,20})|video\/(\d{10,20})|note\/(\d{10,20})/i)
+      if (id) {
+        const found = id[1] || id[2] || id[3] || id[4]
+        if (found) {
+          this._videoDetailIds.add(found)
+          if (!this._capturedVideoUrl) this._capturedVideoUrl = 'https://www.douyin.com/video/' + found
+          return found
+        }
+      }
+      return ''
+    }
+    const attachDetailListener = () => {
+      const session = this.window.webContents.session
+      if (this._detailListenerAttached) return
+      this._detailListenerAttached = true
+      session.webRequest.onBeforeRequest({ urls: ['*://*.douyin.com/*', '*://*.amemv.com/*', '*://*.douyinpic.com/*'] }, (details, callback) => {
+        if (/aweme\/v1\/web\/aweme\/detail|aweme\/v1\/web\/comment|aweme\/detail/i.test(details.url)) {
+          captureDetailId(details.url)
+        }
+        callback({})
+      })
+    }
+    attachDetailListener()
+    this.window.on('closed', () => { this._detailListenerAttached = false })
+    // 抖音聊天消息通过 WebSocket 长连接推送，必须在页面加载时注入 hook，
+    // 否则会话切换后已建立的连接抓不到消息帧。
+    this.window.webContents.on('did-finish-load', () => {
+      this.injectMessageCaptureHook(this.window)
+    })
+    this.window.on('close', (event) => {
+      if (!this.window.__forceClose) {
+        event.preventDefault()
+        this.window.hide()
+      }
+    })
+    this.window.loadURL(CHAT_URL)
     return this.window
   }
 
@@ -1680,7 +1698,9 @@ class DouyinService {
   // aweme_id（含视频标题、作者、文案），供 publicPageOnly 模式零点击提取，
   // 之后交给独立 discovery 窗口抓取完整文案和评论。
   async injectMessageCaptureHook(win) {
-    const script = `(() => {
+    if (!win || win.isDestroyed?.()) return false
+    try {
+      return await win.webContents.executeJavaScript(`(() => {
         if (window.__xushengFetchHook) return true
         window.__xushengVideoIds = []
         window.__xushengVideoInfo = new Map()
@@ -1776,6 +1796,9 @@ class DouyinService {
                 }
                 return originalAddEventListener(type, listener, options)
               }
+              // onmessage 访问器定义在原型上，实例级覆盖不生效，
+              // 因此统一走 addEventListener 捕获；若页面用 onmessage 赋值，
+              // 通过包装原型访问器补捕获。
             } catch {}
             return socket
           }
@@ -1830,13 +1853,7 @@ class DouyinService {
         }
         window.__xushengFetchHook = true
         return true
-      })()`
-    try {
-      if (this.driver?.injectScript) {
-        return Boolean(await this.driver.injectScript(script, { target: 'chat', window: win || this.window }))
-      }
-      if (!win || win.isDestroyed?.()) return false
-      return await win.webContents.executeJavaScript(script)
+      })()`)
     } catch {
       return false
     }
@@ -1886,8 +1903,9 @@ class DouyinService {
   }
 
   async openLogin() {
-    await this.driver.openChatPage({ show: true, focus: true, waitReady: false })
-    this.window = this.driver.getChatWindow?.() || this.window
+    const win = this.ensureWindow(true)
+    if (!win.webContents.getURL().startsWith('https://www.douyin.com/')) await win.loadURL(CHAT_URL)
+    win.focus()
     return { ok: true }
   }
 
@@ -1901,20 +1919,12 @@ class DouyinService {
   }
 
   async getStatus() {
-    if (!this.isElectronDriver() && this.driver?.getRequestHeaders) {
-      const headers = await this.driver.getRequestHeaders('https://www.douyin.com').catch(() => ({}))
-      const cookieStr = String(headers?.Cookie || '')
-      const connected = AUTH_COOKIE_NAMES.some((name) => new RegExp(`(?:^|;\\s*)${name}=`).test(cookieStr))
-      return {
-        connected,
-        mode: 'playwright-browser',
-        accountWindowOpen: Boolean(this.driver.context),
-        message: connected ? 'Douyin login is saved' : 'Open the login window and scan the QR code',
-      }
-    }
     const cookies = await session.fromPartition(this.partition).cookies.get({ url: 'https://www.douyin.com' })
     // Douyin has used several equivalent session cookie names over time.
-    const connected = cookies.some(({ name }) => AUTH_COOKIE_NAMES.includes(name))
+    const connected = cookies.some(({ name }) => [
+      'sessionid', 'sessionid_ss', 'sid_guard', 'sid_tt', 'uid_tt', 'uid_tt_ss',
+      'passport_auth_status', 'passport_auth_status_ss',
+    ].includes(name))
     return {
       connected,
       mode: 'local-browser',
@@ -1924,14 +1934,53 @@ class DouyinService {
   }
 
   async waitForChatReady(timeout = 15000) {
-    await this.driver.openChatPage({ waitReady: true, timeout })
-    this.window = this.driver.getChatWindow?.() || this.window
-    return this.window || true
+    const win = this.ensureWindow(false)
+    if (!win.webContents.getURL().startsWith('https://www.douyin.com/chat')) {
+      win.loadURL(CHAT_URL).catch(() => {})
+    }
+    const started = Date.now()
+    while (Date.now() - started < timeout) {
+      const ready = await win.webContents.executeJavaScript(`Boolean(document.querySelector('[class*="conversationConversationListwrapper"], [class*="messageEditorimChatEditorContainer"]'))`).catch(() => false)
+      if (ready) return win
+      await sleep(700)
+    }
+    throw new Error('抖音聊天页面未加载完成，请在登录窗口确认已经登录并进入私信页')
   }
 
   async syncContacts() {
-    await this.waitForChatReady()
-    const contacts = await this.driver.listConversations()
+    const win = await this.waitForChatReady()
+    const contacts = await win.webContents.executeJavaScript(`(() => {
+      const wrapper = document.querySelector('[class*="conversationConversationListwrapper"]')
+      if (!wrapper) return []
+      const extractConversationPreview = ${extractConversationPreview.toString()}
+      const CONVERSATION_TIME_RE = ${CONVERSATION_TIME_RE.toString()}
+      const extractConversationTimeLabel = ${extractConversationTimeLabel.toString()}
+      const extractStreakCount = ${extractStreakCount.toString()}
+      const nodes = [...wrapper.querySelectorAll('[class*="conversationConversationItemwrapper"]')]
+      const seen = new Set()
+      return nodes.map((node) => {
+        const lines = (node.innerText || '').split(/\\n+/).map(v => v.trim()).filter(Boolean)
+        const image = node.querySelector('img')
+        const name = lines[0] || ''
+        if (!name || name.length > 40 || seen.has(name)) return null
+        seen.add(name)
+        const previewNode = node.querySelector('[class*="ConversationItemHinttextBox"]')
+        const timeNode = node.querySelector('[class*="time" i], [class*="date" i], [class*="ConversationItemtime" i]')
+        const streakNode = node.querySelector('[class*="commonStreaknormalText"]')
+        const streakText = streakNode?.innerText || streakNode?.textContent || ''
+        let preview = extractConversationPreview(lines, previewNode?.innerText || previewNode?.textContent || '', streakText)
+        const sentAtLabel = extractConversationTimeLabel(lines, timeNode?.innerText || timeNode?.textContent || '')
+        const mediaHint = node.querySelector('video, [class*="video" i], [class*="player" i], [class*="sticker" i], [class*="emoji" i], [class*="card" i]')
+        if (mediaHint && !/(?:视频|图集|图片|动图|表情|分享|作品|播放|▶|⏵|媒体)/i.test(preview)) preview = '[媒体] ' + (preview || '复合消息')
+        const fire = extractStreakCount(streakText, lines)
+        const fromMe = lines.slice(1).some(l => /^你[：:]/.test(l.trim())) ? true : null
+        const unreadNode = node.querySelector('[class*="unread" i], [data-e2e*="unread" i], [aria-label*="未读"]')
+        const unreadLabel = (unreadNode?.innerText || unreadNode?.textContent || unreadNode?.getAttribute('aria-label') || '').trim()
+        const unread = Boolean(unreadNode)
+        const messageKey = unread ? preview + '\u241f' + (unreadLabel || 'unread') : preview
+        return { id: name, name, avatar: image?.src || '', fire, preview, messageKey, unread, unreadLabel, fromMe, sentAtLabel }
+      }).filter(Boolean)
+    })()`)
     const savedContacts = this.storage.get().contacts || []
     const savedByName = new Map(savedContacts.map((contact) => [contact.name, contact]))
     // 垃圾名过滤：页面尚未渲染完成时，聊天列表会把数字 ID 当昵称抓下来。
@@ -1964,20 +2013,143 @@ class DouyinService {
   }
 
   async selectConversation(name) {
-    await this.waitForChatReady()
+    const win = await this.waitForChatReady()
     const targetName = String(name || '').trim()
     if (!targetName) throw new Error('联系人名称不能为空')
-    await this.driver.openConversation(targetName)
-    this.window = this.driver.getChatWindow?.() || this.window
-    return this.window || true
+
+    // 检查当前是否已经停留在目标会话上（且右侧编辑器就绪）
+    const initialCheck = await safeExecuteJavaScript(win, `(() => {
+      const target = ${JSON.stringify(targetName)}
+      const editor = document.querySelector('[class*="messageEditorimChatEditorContainer"] [contenteditable="true"], [class*="messageEditorimChatEditorContainer"] textarea, [contenteditable="true"][data-placeholder]')
+      if (!editor || document.querySelector('[class*="RightPanelEmpty"]')) return { isAlreadyTarget: false }
+
+      const wrapper = document.querySelector('[class*="conversationConversationListwrapper"]')
+      const rows = wrapper ? [...wrapper.querySelectorAll('[class*="conversationConversationItemwrapper"]')] : []
+      let activeName = ''
+      for (const row of rows) {
+        const cls = String(row.className || '') + ' ' + [...row.children].map(c => c.className || '').join(' ')
+        if (/(?:^|[\\s_-])(active|selected|current|focus|is-active)(?:[\\s_-]|$)/i.test(cls) || row.getAttribute('aria-selected') === 'true') {
+          activeName = ((row.innerText || '').split(/\\n+/)[0] || '').trim()
+          break
+        }
+      }
+      const headers = [...document.querySelectorAll('[class*="imChatHeader" i], [class*="ChatHeader" i], [class*="chatHeader" i], [class*="headerTitle" i], [class*="chatTitle" i], [class*="conversationTitle" i], [class*="RightPanel" i] [class*="header" i], [class*="RightPanel" i] [class*="title" i], [class*="name" i]')]
+        .filter(n => {
+          const r = n.getBoundingClientRect()
+          return r.left > 200 && r.top >= 0 && r.top <= 120 && r.width > 20 && r.height > 10
+        })
+      const headerText = headers.map(n => (n.innerText || n.textContent || '').trim()).join(' ')
+
+      const matchActive = activeName && (activeName === target || activeName.includes(target) || target.includes(activeName))
+      const matchHeader = headerText && (headerText.includes(target) || target.includes(headerText))
+      return {
+        isAlreadyTarget: Boolean(matchActive || matchHeader),
+        activeName,
+        headerText
+      }
+    })()`, 2000, null)
+
+    if (initialCheck?.isAlreadyTarget) return win
+
+    const point = await safeExecuteJavaScript(win, `(() => {
+      const target = ${JSON.stringify(targetName)}
+      const wrapper = document.querySelector('[class*="conversationConversationListwrapper"]')
+      if (!wrapper) return null
+      const rows = [...wrapper.querySelectorAll('[class*="conversationConversationItemwrapper"]')]
+      const row = rows.find(node => ((node.innerText || '').split(/\\n+/)[0] || '').trim() === target)
+        || rows.find(node => (node.innerText || '').includes(target))
+      if (!row) return null
+      row.scrollIntoView({ block: 'nearest' })
+      const rect = row.getBoundingClientRect()
+      return { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) }
+    })()`, 2500, null)
+    if (!point) throw new Error(`没有在当前私信列表中找到联系人：${name}`)
+
+    win.webContents.sendInputEvent({ type: 'mouseMove', x: point.x, y: point.y })
+    win.webContents.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, x: point.x, y: point.y })
+    win.webContents.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, x: point.x, y: point.y })
+
+    const started = Date.now()
+    let lastDomClickAt = 0
+    let lastActiveName = ''
+    while (Date.now() - started < 6000) {
+      const check = await safeExecuteJavaScript(win, `(() => {
+        const target = ${JSON.stringify(targetName)}
+        const editor = document.querySelector('[class*="messageEditorimChatEditorContainer"] [contenteditable="true"], [class*="messageEditorimChatEditorContainer"] textarea, [contenteditable="true"][data-placeholder]')
+        const hasEmpty = Boolean(document.querySelector('[class*="RightPanelEmpty"]'))
+        if (!editor || hasEmpty) return { ready: false, reason: 'editor_not_ready' }
+
+        const wrapper = document.querySelector('[class*="conversationConversationListwrapper"]')
+        const rows = wrapper ? [...wrapper.querySelectorAll('[class*="conversationConversationItemwrapper"]')] : []
+        let activeName = ''
+        for (const row of rows) {
+          const cls = String(row.className || '') + ' ' + [...row.children].map(c => c.className || '').join(' ')
+          if (/(?:^|[\\s_-])(active|selected|current|focus|is-active)(?:[\\s_-]|$)/i.test(cls) || row.getAttribute('aria-selected') === 'true') {
+            activeName = ((row.innerText || '').split(/\\n+/)[0] || '').trim()
+            break
+          }
+        }
+
+        const headers = [...document.querySelectorAll('[class*="imChatHeader" i], [class*="ChatHeader" i], [class*="chatHeader" i], [class*="headerTitle" i], [class*="chatTitle" i], [class*="conversationTitle" i], [class*="RightPanel" i] [class*="header" i], [class*="RightPanel" i] [class*="title" i], [class*="name" i]')]
+          .filter(n => {
+            const r = n.getBoundingClientRect()
+            return r.left > 200 && r.top >= 0 && r.top <= 120 && r.width > 20 && r.height > 10
+          })
+        const headerText = headers.map(n => (n.innerText || n.textContent || '').trim()).join(' ')
+
+        const isTargetMatch = (activeName && (activeName === target || activeName.includes(target) || target.includes(activeName)))
+          || (headerText && (headerText.includes(target) || target.includes(headerText)))
+
+        // 强防线：如果当前选中的名字明确是其他人，绝对不能放行！
+        const isOthers = (activeName && activeName !== target && !activeName.includes(target) && !target.includes(activeName))
+          || (headerText && !headerText.includes(target) && rows.some(r => {
+            const n = ((r.innerText || '').split(/\\n+/)[0] || '').trim()
+            return n && n !== target && headerText.includes(n)
+          }))
+
+        if (isOthers && !isTargetMatch) {
+          return { ready: false, activeName, headerText, isOthers: true }
+        }
+
+        if (isTargetMatch) {
+          return { ready: true, activeName, headerText }
+        }
+
+        return { ready: false, activeName, headerText, isOthers: false }
+      })()`, 2000, null)
+
+      if (check?.ready) return win
+      if (check?.activeName) lastActiveName = check.activeName
+
+      // 若未切换成功，每隔 500ms 重试一次 DOM 点击
+      if (Date.now() - lastDomClickAt >= 500) {
+        lastDomClickAt = Date.now()
+        await safeExecuteJavaScript(win, `(() => {
+          const target = ${JSON.stringify(targetName)}
+          const rows = [...document.querySelectorAll('[class*="conversationConversationItemwrapper"]')]
+          const row = rows.find(node => ((node.innerText || '').split(/\\n+/)[0] || '').trim() === target)
+            || rows.find(node => (node.innerText || '').includes(target))
+          if (!row) return false
+          row.scrollIntoView({ block: 'nearest' })
+          row.click()
+          row.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
+          row.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }))
+          row.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+          return true
+        })()`, 1500, false)
+      }
+
+      await sleep(150)
+    }
+
+    throw new Error(`点击联系人后未成功切换到目标聊天窗口：期望“${targetName}”，当前停留在“${lastActiveName || '其他会话'}”`)
   }
 
   async captureLatestIncomingMessageIdentity(name, sourceWindow = null) {
     const win = sourceWindow && !sourceWindow.isDestroyed?.() ? sourceWindow : await this.selectConversation(name)
     await this.waitForEditor(win)
-    const explicitWin = win && typeof win === 'object' ? win : undefined
     for (let attempt = 0; attempt < 4; attempt += 1) {
-      const identity = await this.driver.injectScript(`(() => {
+      const identity = await win.webContents.executeJavaScript(`(() => {
         const rowSelector = ${JSON.stringify(CHAT_MESSAGE_ROW_SELECTOR)}
         const mediaSelector = ${JSON.stringify(CHAT_MESSAGE_MEDIA_SELECTOR)}
         document.querySelectorAll('[data-xusheng-latest-message]').forEach((node) => node.removeAttribute('data-xusheng-latest-message'))
@@ -2069,7 +2241,7 @@ class DouyinService {
           fallbackOrdinal,
           media: Boolean(selected.row.querySelector('video, img, [style*="background-image"], [class*="video" i], [class*="image" i], [class*="sticker" i], [class*="emoji" i], [class*="card" i]')),
         }
-      })()`, { target: 'chat', window: explicitWin }).catch(() => null)
+      })()`).catch(() => null)
       if (!identity) {
         if (attempt < 3) await sleep(250)
         continue
@@ -2598,23 +2770,41 @@ class DouyinService {
     if (!name) throw new Error('Select a contact')
     const win = await this.selectConversation(name)
     await this.waitForEditor(win)
-    const explicitWin = win && typeof win === 'object' ? win : undefined
-    const rawVisibleMessages = await this.driver.readMessages({ maxCount: 40, window: explicitWin })
-      .catch((error) => { throw new Error('Failed to read chat history: ' + error.message) })
-    const state = this.storage?.get?.() || {}
+    const visibleMessages = await win.webContents.executeJavaScript(`(() => {
+      const editor = document.querySelector('[class*="messageEditorimChatEditorContainer"] [contenteditable="true"], [class*="messageEditorimChatEditorContainer"] textarea, [contenteditable="true"][data-placeholder]')
+      const editorRect = editor?.getBoundingClientRect()
+      const primary = [...document.querySelectorAll('[class*="MessageItemTextcontainer"]')]
+      const candidates = primary.length ? primary : [...document.querySelectorAll('[class*="messageItem"], [data-e2e*="message-item"]')]
+      const rows = candidates.filter((node, index) => {
+        const rect = node.getBoundingClientRect()
+        if (!rect.width || !rect.height) return false
+        return !candidates.some((other, otherIndex) => otherIndex !== index && other.parentElement === node && other.getBoundingClientRect().height >= rect.height * 0.7)
+      }).sort((left, right) => left.getBoundingClientRect().top - right.getBoundingClientRect().top)
+      const messages = []
+      for (const node of rows) {
+        const raw = (node.innerText || '').split(/\\n+/).map((part) => part.trim()).filter(Boolean)
+        const text = raw.filter((part) => !/^(已读|未读|\\d{1,2}:\\d{2}|昨天|今天)$/.test(part)).join(' ').replace(/\\s+/g, ' ').trim()
+        if (!text || text.length > 500) continue
+        let signature = ''
+        for (let current = node, depth = 0; current && depth < 4; current = current.parentElement, depth += 1) signature += ' ' + String(current.className || '')
+        const selfByClass = /MessageItemTextisFromMe/i.test(signature) || /(?:^|[\\s_-])(self|mine|my|right|send|owner)(?:[\\s_-]|$)/i.test(signature)
+        const contactByClass = /(?:^|[\\s_-])(other|left|receive|peer)(?:[\\s_-]|$)/i.test(signature)
+        const bubble = node.querySelector('[class*="content"], [class*="text"], [class*="bubble"]') || node
+        const rect = bubble.getBoundingClientRect()
+        const center = rect.left + rect.width / 2
+        const divider = editorRect ? editorRect.left + editorRect.width / 2 : window.innerWidth * 0.65
+        const role = selfByClass ? 'me' : contactByClass ? 'contact' : center > divider ? 'me' : 'contact'
+        const last = messages[messages.length - 1]
+        if (!last || last.role !== role || last.text !== text) messages.push({ role, text })
+      }
+      return messages.slice(-40)
+    })()`).catch((error) => { throw new Error('Failed to read chat history: ' + error.message) })
+    if (!visibleMessages.length) throw new Error('当前会话没有可学习的文字消息')
+
+    const state = this.storage.get()
     const contacts = [...(state.contacts || [])]
     const index = contacts.findIndex((contact) => contact.name === name)
     const current = index >= 0 ? contacts[index] : { id: name, name }
-    const visibleMessages = (Array.isArray(rawVisibleMessages) ? rawVisibleMessages : []).filter(
-      (msg) => !filterIncomingMessageNoise({
-        ...(msg && typeof msg === 'object' ? msg : { text: msg }),
-        contactName: name,
-        isGroup: (msg && typeof msg === 'object' ? msg.isGroup : undefined) ?? current.isGroup,
-        chatType: (msg && typeof msg === 'object' ? msg.chatType : undefined) ?? current.chatType,
-        allowMediaCardCapture: Boolean(mediaPreviewKind(msg?.text)),
-      }).drop,
-    )
-    if (!visibleMessages.length) throw new Error('当前会话没有可学习的文字消息')
     const messages = mergeMessageHistory(current.learning?.messages, visibleMessages)
     const learning = this.analyzeConversation(messages, current.learning)
     const updated = { ...current, learning }
@@ -2626,19 +2816,37 @@ class DouyinService {
     return { ok: true, contact: updated, learnedMessages: messages.length }
   }
 
-  async captureVisibleMessages(win, contactMeta = {}) {
-    if (this.isElectronDriver() && (!win || win.isDestroyed?.())) return []
-    const explicitWin = win && typeof win === 'object' ? win : undefined
-    const rawMessages = await this.driver.readMessages({ maxCount: 20, window: explicitWin }).catch(() => [])
-    return (Array.isArray(rawMessages) ? rawMessages : []).filter(
-      (msg) => !filterIncomingMessageNoise({
-        ...(msg && typeof msg === 'object' ? msg : { text: msg }),
-        contactName: contactMeta?.name || '',
-        isGroup: contactMeta?.isGroup,
-        chatType: contactMeta?.chatType,
-        allowMediaCardCapture: Boolean(mediaPreviewKind(msg?.text)),
-      }).drop,
-    )
+  async captureVisibleMessages(win) {
+    if (!win || win.isDestroyed?.()) return []
+    return win.webContents.executeJavaScript(`(() => {
+      const editor = document.querySelector('[class*="messageEditorimChatEditorContainer"] [contenteditable="true"], [class*="messageEditorimChatEditorContainer"] textarea, [contenteditable="true"][data-placeholder]')
+      const editorRect = editor?.getBoundingClientRect()
+      const primary = [...document.querySelectorAll('[class*="MessageItemTextcontainer"]')]
+      const candidates = primary.length ? primary : [...document.querySelectorAll('[class*="messageItem"], [data-e2e*="message-item"]')]
+      const rows = candidates.filter((node, index) => {
+        const rect = node.getBoundingClientRect()
+        if (!rect.width || !rect.height) return false
+        return !candidates.some((other, otherIndex) => otherIndex !== index && other.parentElement === node && other.getBoundingClientRect().height >= rect.height * 0.7)
+      }).sort((left, right) => left.getBoundingClientRect().top - right.getBoundingClientRect().top)
+      const messages = []
+      for (const node of rows) {
+        const raw = (node.innerText || '').split(/\\n+/).map((part) => part.trim()).filter(Boolean)
+        const text = raw.filter((part) => !/^(已读|未读|\\d{1,2}:\\d{2}|昨天|今天)$/.test(part)).join(' ').replace(/\\s+/g, ' ').trim()
+        if (!text || text.length > 500) continue
+        let signature = ''
+        for (let current = node, depth = 0; current && depth < 4; current = current.parentElement, depth += 1) signature += ' ' + String(current.className || '')
+        const selfByClass = /MessageItemTextisFromMe/i.test(signature) || /(?:^|[\\s_-])(self|mine|my|right|send|owner)(?:[\\s_-]|$)/i.test(signature)
+        const contactByClass = /(?:^|[\\s_-])(other|left|receive|peer)(?:[\\s_-]|$)/i.test(signature)
+        const bubble = node.querySelector('[class*="content"], [class*="text"], [class*="bubble"]') || node
+        const rect = bubble.getBoundingClientRect()
+        const center = rect.left + rect.width / 2
+        const divider = editorRect ? editorRect.left + editorRect.width / 2 : window.innerWidth * 0.65
+        const role = selfByClass ? 'me' : contactByClass ? 'contact' : center > divider ? 'me' : 'contact'
+        const last = messages[messages.length - 1]
+        if (!last || last.role !== role || last.text !== text) messages.push({ role, text })
+      }
+      return messages.slice(-20).map(m => ({ role: m.role, text: m.text }))
+    })()`).catch(() => [])
   }
 
   // 用 AI 归纳对话风格;未配置 AI 时退化为仅保存原始消息(行为与旧内联逻辑一致)
@@ -2682,13 +2890,69 @@ class DouyinService {
     return updated
   }
   async waitForEditor(win, timeout = 8000) {
-    const explicitWin = win && typeof win === 'object' ? win : undefined
-    return this.driver.focusEditor({ timeout, checkOnly: true, window: explicitWin })
+    const started = Date.now()
+    while (Date.now() - started < timeout) {
+      const editor = await win.webContents.executeJavaScript(`(() => {
+        const node = document.querySelector('${EDITOR_SELECTOR}')
+        return node ? { tag: node.tagName, disabled: Boolean(node.disabled || node.getAttribute('aria-disabled') === 'true'), placeholder: node.getAttribute('placeholder') || node.getAttribute('data-placeholder') || '' } : null
+      })()`).catch(() => null)
+      if (editor && !editor.disabled) return editor
+      await sleep(400)
+    }
+    throw new Error('已找到联系人，但没有找到可用的私信输入框')
   }
 
   async sendCurrentInput(win) {
-    const explicitWin = win && typeof win === 'object' ? win : undefined
-    return this.driver.clickSend({ timeout: 5000, window: explicitWin })
+    const before = await win.webContents.executeJavaScript(`(() => ({
+      text: (() => { const editor = document.querySelector('${EDITOR_SELECTOR}'); return editor ? ('value' in editor ? editor.value : editor.innerText) : '' })(),
+    }))()`).catch((error) => { throw new Error(`发送前读取输入框失败：${error.message}`) })
+    if (!normalizeEditorText(before.text)) throw new Error('Cannot send an empty message')
+    const target = await win.webContents.executeJavaScript(FIND_SEND_TARGET_JS).catch((error) => { throw new Error(`点击发送按钮失败：${error.message}`) })
+    const point = target ? { x: target.x, y: target.y } : null
+    const pressMouse = () => {
+      if (!point) return
+      win.webContents.sendInputEvent({ type: 'mouseMove', x: point.x, y: point.y })
+      win.webContents.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, x: point.x, y: point.y })
+      win.webContents.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, x: point.x, y: point.y })
+    }
+    const pressEnter = async () => {
+      await win.webContents.executeJavaScript(`(() => {
+        const editor = document.querySelector('${EDITOR_SELECTOR}')
+        if (editor) {
+          editor.focus()
+          editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }))
+        }
+      })()`).catch(() => {})
+      win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Return' })
+      win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Return' })
+    }
+    if (target && !target.fallback) {
+      pressMouse()
+    } else {
+      await pressEnter()
+    }
+    const started = Date.now()
+    let after = { text: before.text }
+    let fallbackAttempted = false
+    while (Date.now() - started < 5000) {
+      await sleep(250)
+      after = await win.webContents.executeJavaScript(`(() => {
+        const editor = document.querySelector('${EDITOR_SELECTOR}')
+        return {
+          found: Boolean(editor),
+          text: editor ? ('value' in editor ? editor.value : editor.innerText) : '',
+        }
+      })()`).catch((error) => { throw new Error(`发送后读取输入框失败：${error.message}`) })
+      if (after?.found && !normalizeEditorText(after.text)) return
+      if (!fallbackAttempted && Date.now() - started >= 800) {
+        fallbackAttempted = true
+        await pressEnter()
+        if (point) pressMouse()
+      } else if (Date.now() - started >= 2500) {
+        await pressEnter()
+      }
+    }
+    throw new Error(`Douyin did not confirm the message was sent; send point=${point ? `(${point.x}, ${point.y})` : 'none'}${target?.fallback ? ' (fallback coordinate)' : ''}`)
   }
 
   async sendEmoji(name, emojiName = '\u65e9\u4e0a\u597d') {
@@ -2832,8 +3096,7 @@ class DouyinService {
     try {
       const win = await this.selectConversation(name)
       await this.waitForEditor(win)
-      const explicitWin = win && typeof win === 'object' ? win : undefined
-      const role = await this.driver.injectScript(`(() => {
+      const role = await win.webContents.executeJavaScript(`(() => {
         const rowSelector = ${JSON.stringify(CHAT_MESSAGE_ROW_SELECTOR)}
         const mediaSelector = ${JSON.stringify(CHAT_MESSAGE_MEDIA_SELECTOR)}
         const editor = document.querySelector('[class*="messageEditorimChatEditorContainer"] [contenteditable="true"], [class*="messageEditorimChatEditorContainer"] textarea, [contenteditable="true"][data-placeholder]')
@@ -2893,7 +3156,7 @@ class DouyinService {
           innerWidth: window.innerWidth,
           editorRect: editorRect ? { left: editorRect.left, width: editorRect.width } : null,
         })
-      })()`, { target: 'chat', window: explicitWin }).catch(() => null)
+      })()`).catch(() => null)
       return role === 'me' ? true : role === 'contact' ? false : null
     } catch (_) { return null }
   }
@@ -2912,9 +3175,8 @@ class DouyinService {
     let value = String(text).trim()
     const win = await this.selectConversation(name)
     await this.waitForEditor(win)
-    const explicitWin = win && typeof win === 'object' ? win : undefined
     // 二重防御：断言当前右侧激活会话与目标联系人相符，绝对严禁跨会话串发
-    const activeCheck = await this.driver.injectScript(`(() => {
+    const activeCheck = await win.webContents.executeJavaScript(`(() => {
       const target = ${JSON.stringify(String(name).trim())}
       const wrapper = document.querySelector('[class*="conversationConversationListwrapper"]')
       const rows = wrapper ? [...wrapper.querySelectorAll('[class*="conversationConversationItemwrapper"]')] : []
@@ -2934,33 +3196,90 @@ class DouyinService {
       const headerText = headers.map(n => (n.innerText || n.textContent || '').trim()).join(' ')
       const isTargetMatch = (!activeName && !headerText) || (activeName && (activeName === target || activeName.includes(target) || target.includes(activeName))) || (headerText && (headerText.includes(target) || target.includes(headerText)))
       return { isTargetMatch, activeName, headerText }
-    })()`, { target: 'chat', window: explicitWin }).catch(() => ({ isTargetMatch: true }))
+    })()`).catch(() => ({ isTargetMatch: true }))
 
-    if (activeCheck && activeCheck.isTargetMatch === false) {
+    if (!activeCheck?.isTargetMatch) {
       throw new Error(`发送前安全拦截：当前窗口处于“${activeCheck.activeName || activeCheck.headerText}”，与目标“${name}”不一致，已阻止错发！`)
     }
     // 若之前点击分享卡片打开过播放器弹层，先关闭，避免遮挡输入框/发送按钮。
     try {
-      if (explicitWin?.webContents?.sendInputEvent) {
-        explicitWin.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' })
-        explicitWin.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' })
-      }
-      await this.driver.injectScript(`(() => {
+      win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' })
+      win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' })
+      await win.webContents.executeJavaScript(`(() => {
         const closeBtn = [...document.querySelectorAll('[class*="close" i], [class*="Close" i], [aria-label*="关闭" i], [title*="关闭" i]')]
           .find((node) => { const r = node.getBoundingClientRect(); return r.width > 8 && r.height > 8 })
         if (closeBtn) closeBtn.click()
         return Boolean(closeBtn)
-      })()`, { target: 'chat', window: explicitWin }).catch(() => false)
+      })()`).catch(() => false)
       await sleep(200)
     } catch {}
-    const insertRes = await this.driver.insertText(value, { allowedDrafts: metadata.allowedDrafts, window: explicitWin })
-    if (insertRes?.acceptedExistingDraft && insertRes.current) {
-      value = insertRes.current
+    const editorState = await win.webContents.executeJavaScript(`(() => {
+      const value = ${JSON.stringify(String(text).trim())}
+      const editor = document.querySelector('[class*="messageEditorimChatEditorContainer"] [contenteditable="true"], [class*="messageEditorimChatEditorContainer"] textarea, [contenteditable="true"][data-placeholder]')
+      if (!editor || editor.disabled || editor.getAttribute('aria-disabled') === 'true') return { ok: false }
+      const current = 'value' in editor ? editor.value : editor.innerText
+      const normalized = [...String(current || '')]
+        .filter((character) => ![0x200B, 0x200C, 0x200D, 0xFEFF].includes(character.charCodeAt(0)))
+        .join('').trim()
+      if (normalized && normalized !== value) return { ok: false, occupied: true, current }
+      if (normalized === value) return { ok: true, current }
+      editor.focus()
+      if ('value' in editor) {
+        editor.value = value
+      } else {
+        const selection = window.getSelection()
+        selection.removeAllRanges()
+        const range = document.createRange()
+        range.selectNodeContents(editor)
+        selection.addRange(range)
+        if (!document.execCommand('insertText', false, value)) editor.textContent = value
+      }
+      editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }))
+      const updated = 'value' in editor ? editor.value : editor.innerText
+      const normalizedUpdated = [...String(updated || '')]
+        .filter((character) => ![0x200B, 0x200C, 0x200D, 0xFEFF].includes(character.charCodeAt(0)))
+        .join('').trim()
+      return { ok: normalizedUpdated === value, current: updated }
+    })()`).catch((error) => { throw new Error(`写入私信输入框失败：${error.message}`) })
+    let acceptedExistingDraft = false
+    if (editorState?.occupied) {
+      const allowedDrafts = Array.isArray(metadata.allowedDrafts) ? metadata.allowedDrafts : []
+      const currentDraft = normalizeEditorText(editorState.current)
+      const allowed = [value, ...allowedDrafts].map(normalizeEditorText).filter(Boolean)
+      if (!allowed.includes(currentDraft)) throw new Error('The message editor already contains unsent text')
+      value = currentDraft
+      acceptedExistingDraft = true
+    }
+    if (!editorState?.ok && !acceptedExistingDraft) {
+      const focused = await win.webContents.executeJavaScript(`(() => {
+        const editor = document.querySelector('[class*="messageEditorimChatEditorContainer"] [contenteditable="true"], [class*="messageEditorimChatEditorContainer"] textarea, [contenteditable="true"][data-placeholder]')
+        if (!editor || editor.disabled || editor.getAttribute('aria-disabled') === 'true') return false
+        editor.focus()
+        if ('select' in editor) editor.select()
+        else {
+          const selection = window.getSelection()
+          const range = document.createRange()
+          range.selectNodeContents(editor)
+          selection.removeAllRanges()
+          selection.addRange(range)
+        }
+        return true
+      })()`).catch(() => false)
+      if (focused) {
+        await win.webContents.insertText(value)
+        await sleep(150)
+      }
+      const inserted = await win.webContents.executeJavaScript(`(() => {
+        const editor = document.querySelector('[class*="messageEditorimChatEditorContainer"] [contenteditable="true"], [class*="messageEditorimChatEditorContainer"] textarea, [contenteditable="true"][data-placeholder]')
+        const current = editor ? ('value' in editor ? editor.value : editor.innerText) : ''
+        return [...String(current || '')].filter(character => ![0x200B, 0x200C, 0x200D, 0xFEFF].includes(character.charCodeAt(0))).join('').trim() === ${JSON.stringify(value)}
+      })()`).catch(() => false)
+      if (!inserted) throw new Error('私信内容没有成功写入输入框，抖音页面结构可能已经更新')
     }
     try {
       await this.sendCurrentInput(win)
     } catch (error) {
-      await this.driver.injectScript(`(() => {
+      await win.webContents.executeJavaScript(`(() => {
         const expected = ${JSON.stringify(value)}
         const editor = document.querySelector('[class*="messageEditorimChatEditorContainer"] [contenteditable="true"]')
         const current = [...String(editor?.innerText || '')]
@@ -2972,7 +3291,7 @@ class DouyinService {
         document.execCommand('delete', false, null)
         editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }))
         return true
-      })()`, { target: 'chat', window: explicitWin }).catch(() => false)
+      })()`).catch(() => false)
       throw error
     }
     const normalized = value.replace(/\s+/g, ' ').trim()
@@ -3173,31 +3492,12 @@ class DouyinService {
     return plans
   }
 
-  clearRetryTrackerForItem(name, key) {
-    if (!(this.retryTracker instanceof Map) || !name || !key) return
-    const suffix = `:${name}\u241f${key}`
-    for (const trackerKey of [...this.retryTracker.keys()]) {
-      if (trackerKey.endsWith(suffix)) this.retryTracker.delete(trackerKey)
-    }
-  }
-
-  recordDraftDedup({ contact, key, incomingText = '', draftText = '' } = {}) {
-    if (!this.draftDedup || !contact) return
-    this.draftDedup.record({ contact, key, incomingText, draftText })
-    if (this.storage?.update) {
-      try {
-        this.storage.update({ draftDedupRecords: this.draftDedup.exportRecords() })
-      } catch { /* ignore dedup persist failure */ }
-    }
-  }
-
   // 消费：推进 lastSeen 与轮次状态并出队（这条消息闭环）
   markIncomingConsumed(item) {
     this.lastSeen.set(item.name, item.key)
     this.persistTurn(item.name, (turn) => ({ ...turn, lastHandledKey: item.key }))
     this.incomingQueueMap().delete(item.name)
     this.fromMeDeferCount?.delete(item.name)
-    this.clearRetryTrackerForItem(item.name, item.key)
   }
 
   // ① 收集：扫描联系人，把"未消费的新消息"入队。除媒体身份探测外不做任何动作。
@@ -3279,39 +3579,6 @@ class DouyinService {
         continue
       }
       if (aiDisabledContacts.has(contact.name)) continue // 用户主动关闭：不刷日志、不消费消息
-      const noiseCheck = filterIncomingMessageNoise({
-        text: contact.preview,
-        preview: contact.preview,
-        contactName: contact.name,
-        isGroup: contact.isGroup,
-        chatType: contact.chatType,
-        allowMediaCardCapture: Boolean(previewMediaKind),
-      })
-      if (noiseCheck.drop) {
-        if (noiseCheck.reason !== 'typing_indicator') {
-          this.lastSeen.set(contact.name, currentMessageKey)
-        }
-        const noticeKey = `noise_filtered:${contact.name}:${noiseCheck.reason}`
-        if (Date.now() - (this.lastSkipNotice.get(noticeKey) || 0) >= 10 * 60 * 1000) {
-          this.lastSkipNotice.set(noticeKey, Date.now())
-          this.log('noise_filtered', `已过滤 ${contact.name} 的无效消息（${noiseCheck.reason}）`, { name: contact.name, reason: noiseCheck.reason, preview: String(contact.preview || '').slice(0, 60) })
-        }
-        continue
-      }
-      if (this.draftDedup?.hasKey?.(contact.name, currentMessageKey)) {
-        this.lastSeen.set(contact.name, currentMessageKey)
-        continue
-      }
-      const nearDupIncoming = this.draftDedup?.isNearDuplicateIncoming?.(contact.name, contact.preview)
-      if (nearDupIncoming?.duplicate) {
-        this.lastSeen.set(contact.name, currentMessageKey)
-        const noticeKey = `draft_near_dup:${contact.name}`
-        if (Date.now() - (this.lastSkipNotice.get(noticeKey) || 0) >= 10 * 60 * 1000) {
-          this.lastSkipNotice.set(noticeKey, Date.now())
-          this.log('draft_near_dup_skipped', `跳过 ${contact.name} 5 分钟内近重复消息`, { name: contact.name, preview: String(contact.preview || '').slice(0, 60) })
-        }
-        continue
-      }
       this.enqueueIncoming({
         name: contact.name,
         key: currentMessageKey,
@@ -3405,40 +3672,6 @@ class DouyinService {
       return 'deferred'
     }
 
-    const deferWithRetryLimit = (reason, {
-      maxRetries = 3,
-      baseDelayMs = 60 * 1000,
-      giveupEvent = '',
-      giveupMessage = '',
-      logMessage = '',
-      logDetail = {},
-      alwaysLog = false,
-    } = {}) => {
-      if (!(this.retryTracker instanceof Map)) this.retryTracker = new Map()
-      const retryKey = `${reason}:${contact.name}\u241f${currentMessageKey}`
-      const prevRetries = this.retryTracker.get(retryKey) || 0
-      if (prevRetries >= maxRetries) {
-        this.markIncomingConsumed(item)
-        this.log(
-          giveupEvent || `${reason}_giveup`,
-          giveupMessage || `${contact.name} 重试已达上限（${prevRetries} 次重试，共 ${prevRetries + 1} 次尝试），已放弃并移出队列`,
-          { name: contact.name, contact: contact.name, key: currentMessageKey, reason, retries: prevRetries, attempts: prevRetries + 1, ...logDetail },
-        )
-        return 'consumed'
-      }
-      const nextRetry = prevRetries + 1
-      this.retryTracker.set(retryKey, nextRetry)
-      const delayMs = baseDelayMs * (2 ** (nextRetry - 1))
-      if (logMessage) {
-        const noticeKey = `${reason}:${contact.name}:${currentMessageKey}`
-        if (alwaysLog || !this.lastSkipNotice.has(noticeKey)) {
-          this.lastSkipNotice.set(noticeKey, Date.now())
-          this.log(reason, logMessage, { name: contact.name, key: currentMessageKey, retry: nextRetry, delayMs, ...logDetail })
-        }
-      }
-      return defer(reason, delayMs)
-    }
-
     // 角色判定（三层）。最后一条消息的发送方【无法确认】时绝不抢发——
     // 旧版把 null 当成"对方发的"处理，这是自动回复自言自语循环的直接来源。
     let fromMe = contact.fromMe === true
@@ -3518,30 +3751,6 @@ class DouyinService {
       }
       return defer(gate.reason || 'gate_blocked')
     }
-    const itemNoise = filterIncomingMessageNoise({
-      text: contact.preview,
-      preview: contact.preview,
-      contactName: contact.name,
-      isGroup: contact.isGroup,
-      chatType: contact.chatType,
-      allowMediaCardCapture: Boolean(mediaPreviewKind(contact.preview)),
-    })
-    if (itemNoise.drop) {
-      this.log('noise_filtered', `执行前已过滤 ${contact.name} 的噪声消息（${itemNoise.reason}）`, { name: contact.name, reason: itemNoise.reason })
-      this.markIncomingConsumed(item)
-      return 'consumed'
-    }
-    if (this.draftDedup?.hasKey?.(contact.name, currentMessageKey)) {
-      this.log('draft_dedup_skipped', `${contact.name} 同一消息 key 已生成过草稿，跳过重复生成`, { name: contact.name, key: currentMessageKey })
-      this.markIncomingConsumed(item)
-      return 'consumed'
-    }
-    const nearDupIncomingItem = this.draftDedup?.isNearDuplicateIncoming?.(contact.name, contact.preview)
-    if (nearDupIncomingItem?.duplicate) {
-      this.log('draft_near_dup_skipped', `${contact.name} 5 分钟内已为近重复来信生成过草稿，跳过`, { name: contact.name, key: currentMessageKey })
-      this.markIncomingConsumed(item)
-      return 'consumed'
-    }
     const learnedContact = this.recordConversationMessage(contact.name, 'contact', contact.preview, contact, { human: true })
     // 长期记忆候选：今天尚未提炼的联系人才入列（每天最多一次）
     if (settings.longTermMemory !== false && this.ai?.mineFacts && learnedContact?.learning?.factsUpdatedAt !== today) {
@@ -3558,7 +3767,6 @@ class DouyinService {
     let replyText = ''
     let aiAttempted = false
     let aiDraft = null
-    let usedMediaTextFallback = false
     if (this.ai?.hasProvider?.()) {
       // AI 失败退避：同联系人连续失败时按指数拉长重试间隔（30s→2min→8min→30min）
       const backoff = this.aiBackoff.get(contact.name)
@@ -3576,7 +3784,7 @@ class DouyinService {
         try {
           const chatWin = await this.selectConversation(contact.name)
           if (chatWin) {
-            const visibleMessages = await this.captureVisibleMessages(chatWin, contact)
+            const visibleMessages = await this.captureVisibleMessages(chatWin)
             if (visibleMessages.length > 0) {
               const mergedMessages = mergeMessageHistory(learnedContact.learning?.messages, visibleMessages)
               const enhancedLearning = this.ai.analyzeConversation(mergedMessages, learnedContact.learning)
@@ -3614,7 +3822,6 @@ class DouyinService {
         const hasPublicContext = hasPublicMediaContext(mediaCapture)
         if (useMediaForReply && !mediaCapture.frames.length && !hasAudioTranscript && !hasPublicContext && hasReplyablePreviewText(contact.preview)) {
           useMediaForReply = false
-          usedMediaTextFallback = true
           this.log('media_text_fallback', `${contact.name} 媒体捕获不可用，使用预览文本回复`, { name: contact.name, mediaKind, reason: mediaCapture.reason || 'media_capture_unavailable' })
         }
         if (useMediaForReply) {
@@ -3631,23 +3838,7 @@ class DouyinService {
               this.markIncomingConsumed(item)
               return 'consumed'
             }
-            const fallbackNoise = filterIncomingMessageNoise({
-              text: contact.preview,
-              preview: contact.preview,
-              contactName: contact.name,
-              isGroup: contact.isGroup,
-              chatType: contact.chatType,
-              mediaKind,
-              mediaCaptured: false,
-              mediaTextFallback: true,
-            })
-            if (fallbackNoise.drop) {
-              this.log('media_text_fallback', `${contact.name} 未捕获到视频/媒体画面且无可用文本，跳过回复`, { name: contact.name, mediaKind, reason: fallbackNoise.reason })
-              this.markIncomingConsumed(item)
-              return 'consumed'
-            }
             useMediaForReply = false
-            usedMediaTextFallback = true
             this.log('media_text_fallback', `${contact.name} 媒体画面未捕获，按聊天上下文语境回复`, { name: contact.name, mediaKind })
           }
         }
@@ -3672,26 +3863,19 @@ class DouyinService {
     if (replyText) {
       try {
         const mediaKindForReply = mediaPreviewKind(contact.preview)
-        if ((mediaKindForReply || usedMediaTextFallback) && (isUnavailableMediaReply(replyText) || (usedMediaTextFallback && isUnseenMediaJudgmentReply(replyText)))) {
-          this.log('ai_reply_rejected', `${contact.name} 的媒体回复已拦截`, { name: contact.name, mediaKind: mediaKindForReply, text: replyText, reason: usedMediaTextFallback && isUnseenMediaJudgmentReply(replyText) ? 'unseen_media_judgment' : 'unavailable_media_reply' })
-          this.markIncomingConsumed(item)
-          return 'consumed'
-        }
-        const nearDupDraft = this.draftDedup?.isNearDuplicateDraft?.(contact.name, replyText)
-        if (nearDupDraft?.duplicate) {
-          this.log('draft_near_dup_skipped', `${contact.name} 5 分钟内已生成过近重复草稿，跳过`, { name: contact.name, key: currentMessageKey, text: replyText })
+        if (mediaKindForReply && isUnavailableMediaReply(replyText)) {
+          this.log('ai_reply_rejected', `${contact.name} 的媒体回复已拦截`, { name: contact.name, mediaKind: mediaKindForReply, text: replyText, reason: 'unavailable_media_reply' })
           this.markIncomingConsumed(item)
           return 'consumed'
         }
         // 草稿模式：AI 生成的回复进入草稿列表等待人工确认
         if (settings.aiReplyDraftOnly === true) {
           const drafts = [...(this.storage.get().pendingDrafts || [])]
-          drafts.unshift({ id: Date.now(), at: new Date().toISOString(), name: contact.name, messageKey: currentMessageKey, text: replyText + (aiDraft?.text2 ? '\n' + aiDraft.text2 : ''), incoming: String(contact.preview || ''), model: aiDraft?.model || '', provider: aiDraft?.provider || '', effectiveMode: aiDraft?.effectiveMode || '', modeSource: aiDraft?.modeSource || '', mediaTier: aiDraft?.mediaTier || '', mood: aiDraft?.mood || '', status: 'pending' })
+          drafts.unshift({ id: Date.now(), at: new Date().toISOString(), name: contact.name, text: replyText + (aiDraft?.text2 ? '\n' + aiDraft.text2 : ''), incoming: String(contact.preview || ''), model: aiDraft?.model || '', provider: aiDraft?.provider || '', effectiveMode: aiDraft?.effectiveMode || '', modeSource: aiDraft?.modeSource || '', mediaTier: aiDraft?.mediaTier || '', mood: aiDraft?.mood || '', status: 'pending' })
           const capped = drafts.slice(0, 50)
           this.storage.update({ pendingDrafts: capped })
           this.emitEvent('drafts', { drafts: capped })
           this.log('ai_draft_pending', `已为 ${contact.name} 生成 AI 草稿待确认`, { name: contact.name, text: replyText, effectiveMode: aiDraft?.effectiveMode || '', mediaTier: aiDraft?.mediaTier || '', mood: aiDraft?.mood || '' })
-          this.recordDraftDedup({ contact: contact.name, key: currentMessageKey, incomingText: contact.preview, draftText: replyText })
           this.markIncomingConsumed(item)
           return 'consumed'
         }
@@ -3700,8 +3884,6 @@ class DouyinService {
         if (aiAttempted) await sleep(humanReplyDelay(replyText))
         await this.sendMessage(contact.name, replyText, aiMeta)
         this.aiBackoff.delete(contact.name)
-        this.clearRetryTrackerForItem(contact.name, currentMessageKey)
-        this.recordDraftDedup({ contact: contact.name, key: currentMessageKey, incomingText: contact.preview, draftText: replyText })
         this.lastSent.set(contact.name, replyText)
         this.lastSeen.set(contact.name, currentMessageKey)
         this.persistTurn(contact.name, (turn) => ({ ...turn, lastHandledKey: currentMessageKey, lastOutgoingAt: Date.now() }))
@@ -3720,15 +3902,8 @@ class DouyinService {
         this.incomingQueueMap().delete(contact.name)
         return 'consumed'
       } catch (error) {
-        return deferWithRetryLimit('send_error', {
-          maxRetries: 3,
-          baseDelayMs: 60 * 1000,
-          giveupEvent: 'send_error_giveup',
-          giveupMessage: `${contact.name} 自动回复发送失败已重试 3 次（共 4 次尝试），已放弃并移出队列`,
-          logMessage: `自动回复发送失败：${contact.name}`,
-          logDetail: { error: error.message },
-          alwaysLog: true,
-        })
+        this.log('send_error', `自动回复发送失败：${contact.name}`, { name: contact.name, error: error.message })
+        return defer('send_error', 60 * 1000) // 不消费，下轮重试
       }
     }
     if (aiAttempted && aiDraft?.rejected === true) {
@@ -3737,21 +3912,19 @@ class DouyinService {
       return 'consumed'
     }
     if (aiAttempted) {
-      return deferWithRetryLimit('ai_empty', {
-        maxRetries: 3,
-        baseDelayMs: 60 * 1000,
-        giveupEvent: 'ai_empty_giveup',
-        giveupMessage: `${contact.name} 连续无有效回复已重试 3 次（共 4 次尝试），已放弃并移出队列`,
-        logMessage: `AI 未返回有效回复，保留 ${contact.name} 的消息待重试`,
-      })
+      const noticeKey = `ai_empty:${contact.name}:${currentMessageKey}`
+      if (!this.lastSkipNotice.has(noticeKey)) {
+        this.lastSkipNotice.set(noticeKey, Date.now())
+        this.log('ai_empty', `AI 未返回有效回复，保留 ${contact.name} 的消息待重试`, { name: contact.name })
+      }
+      return defer('ai_empty', 60 * 1000)
     }
-    return deferWithRetryLimit('ai_unavailable', {
-      maxRetries: 3,
-      baseDelayMs: 60 * 1000,
-      giveupEvent: 'ai_unavailable_giveup',
-      giveupMessage: `${contact.name} 无可用模型已重试 3 次，已放弃并移出队列`,
-      logMessage: `未配置可用模型，保留 ${contact.name} 的消息待重试`,
-    })
+    const noticeKey = `ai_unavailable:${contact.name}:${currentMessageKey}`
+    if (!this.lastSkipNotice.has(noticeKey)) {
+      this.lastSkipNotice.set(noticeKey, Date.now())
+      this.log('ai_unavailable', `未配置可用模型，保留 ${contact.name} 的消息待重试`, { name: contact.name })
+    }
+    return defer('ai_unavailable', 60 * 1000)
   }
 
   // 内存卫生：聊天页是常驻重型 SPA，渲染进程会累积数百 MB。每 10 分钟检查一次，
@@ -3843,10 +4016,10 @@ class DouyinService {
 
     const status = await this.getStatus()
     if (!status.connected) return
-    if (this.isElectronDriver() && (!this.window || this.window.isDestroyed())) this.ensureWindow(false)
+    if (!this.window || this.window.isDestroyed()) this.ensureWindow(false)
     // 风控检测：可见验证码出现即暂停本账号自动化，验证通过后自动恢复
     try {
-      const challenged = await this.driver.injectScript(`(() => {
+      const challenged = await this.window.webContents.executeJavaScript(`(() => {
         const bodyText = String(document.body?.innerText || '')
         const hasVerifyText = /(?:请完成安全验证|拖动下方滑块完成拼图|点击下方按钮完成验证|按顺序点击|请按要求完成验证)/.test(bodyText)
         if (!hasVerifyText) return false
@@ -3867,7 +4040,7 @@ class DouyinService {
           }
         }
         return false
-      })()`, { target: 'chat', window: this.window }).catch(() => false)
+      })()`).catch(() => false)
       const hasChallenge = Boolean(challenged?.matched)
       if (hasChallenge && !this.verificationActive) {
         this.verificationActive = true
@@ -3991,9 +4164,6 @@ class DouyinService {
     if (this._memoryTimer) { clearInterval(this._memoryTimer); this._memoryTimer = null }
     if (this.incomingQueue instanceof Map) this.incomingQueue.clear()
     if (this._discoveryCleanupTimer) { clearTimeout(this._discoveryCleanupTimer); this._discoveryCleanupTimer = null }
-    if (this.driver?.close) {
-      try { Promise.resolve(this.driver.close()).catch(() => {}) } catch {}
-    }
     if (this.window && !this.window.isDestroyed()) {
       this.window.__forceClose = true
       this.window.destroy()

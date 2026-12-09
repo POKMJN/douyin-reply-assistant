@@ -1,0 +1,162 @@
+'use strict'
+// 黄金集 20 段会话（D01–D15, D18–D22）＋ appdata-copy 全量联系人块话题冷暖与试点隔离规则层回放（零模型调用，只读 appdata-copy）
+const fs = require('node:fs')
+const path = require('node:path')
+const { evaluateTopicWarmth, cleanTopicMaterials } = require('../electron/topic-warmth.cjs')
+const { normalizeContactMemory } = require('../electron/contact-memory.cjs')
+
+const APPDATA_COPY = 'C:\\Users\\Administrator\\video-full\\appdata-copy'
+const REPORT_OUT = process.env.TOPIC_WARMTH_PLAYBACK_OUT || path.resolve(__dirname, '..', 'topic-warmth-playback-report.json')
+
+const EXCLUDED_NAMES = new Set([
+  '训练·风格样本',
+  'gta绿色群',
+  'Gta小糖大仓交流群',
+])
+
+function readJson(p) {
+  return JSON.parse(fs.readFileSync(p, 'utf8'))
+}
+
+function listContactBlockEndIndices(messages = []) {
+  const indices = []
+  for (let i = 0; i < messages.length; i += 1) {
+    const cur = messages[i]
+    const next = messages[i + 1]
+    if (cur?.role === 'contact' && (!next || next.role !== 'contact')) {
+      indices.push(i)
+    }
+  }
+  return indices
+}
+
+function loadMemoryForContact(accountDir, contact) {
+  const memDir = path.join(accountDir, 'contact-memory')
+  if (!fs.existsSync(memDir)) return normalizeContactMemory({}, contact)
+  for (const f of fs.readdirSync(memDir)) {
+    if (!f.endsWith('.json')) continue
+    try {
+      const m = readJson(path.join(memDir, f))
+      if (m.contactName === contact.name) return normalizeContactMemory(m, contact)
+    } catch {}
+  }
+  return normalizeContactMemory({}, contact)
+}
+
+function run() {
+  const accDefaultDir = path.join(APPDATA_COPY, 'accounts', 'default')
+  const acc2Dir = path.join(APPDATA_COPY, 'accounts', 'acc-mtfg63k5')
+  const defaultState = readJson(path.join(accDefaultDir, 'state.json'))
+  const acc2State = readJson(path.join(acc2Dir, 'state.json'))
+
+  const findContact = (state, name) => (state.contacts || []).find((c) => c.name === name)
+  const nowMs = new Date('2026-12-08T15:00:00+08:00').getTime()
+
+  const cJia = findContact(defaultState, '云研洲')
+  const cYi = findContact(defaultState, '情到终时难自遣')
+  const cBing = findContact(defaultState, '乔治')
+  const cDing = findContact(defaultState, '没鼻子没眼👀')
+  const cWu = findContact(defaultState, '有鼻子有眼👀')
+  const cJi = findContact(acc2State, '边台')
+  const cGeng = findContact(acc2State, '情到终时难自遣')
+  const cXin = findContact(acc2State, '②')
+
+  const mJia = loadMemoryForContact(accDefaultDir, cJia)
+  const mYi = loadMemoryForContact(accDefaultDir, cYi)
+  const mBing = loadMemoryForContact(accDefaultDir, cBing)
+  const mDing = loadMemoryForContact(accDefaultDir, cDing)
+  const mWu = loadMemoryForContact(accDefaultDir, cWu)
+  const mXin = loadMemoryForContact(acc2Dir, cXin)
+
+  const contactTextsOf = (c) => (c?.learning?.messages || []).filter((m) => m.role === 'contact').map((m) => m.text)
+  const findMsg = (c, re) => (c?.learning?.messages || []).find((m) => m.role === 'contact' && re.test(m.text || ''))?.text || ''
+
+  const goldenSegments = [
+    { id: 'D01', alias: '甲（主号·云研洲）', scene: '跨天回访＋情绪正向', contact: cJia, memory: mJia, incoming: findMsg(cJia, /12月第一天/) || contactTextsOf(cJia).slice(-1)[0] || '', messages: (cJia?.learning?.messages || []).slice(-10) },
+    { id: 'D02', alias: '甲（主号·云研洲）', scene: '钩子句（晚点有空再聊）', contact: cJia, memory: mJia, incoming: findMsg(cJia, /晚点有空再聊/) || '晚点有空再聊', messages: [{ role: 'contact', text: findMsg(cJia, /晚点有空再聊/) || '晚点有空再聊' }] },
+    { id: 'D03', alias: '甲（主号·云研洲）', scene: '分享接话（连发视频）', contact: cJia, memory: mJia, incoming: '分享[视频]', messages: [{ role: 'contact', text: '分享[视频]' }] },
+    { id: 'D04', alias: '甲（主号·云研洲）', scene: '信息冲突（银川 vs 郑州，我方话术不入对方）', contact: cJia, memory: mJia, incoming: findMsg(cJia, /银川/) || '', messages: (cJia?.learning?.messages || []).slice(0, 8) },
+    { id: 'D05', alias: '甲（主号·云研洲）', scene: '信号不足（黑屏视频负样本）', contact: cJia, memory: mJia, incoming: '[分享视频]', messages: [{ role: 'contact', text: '[分享视频]' }] },
+    { id: 'D06', alias: '乙（主号·情到终时难自遣）', scene: '冷淡/单向分享', contact: cYi, memory: mYi, incoming: contactTextsOf(cYi).slice(-1)[0] || '分享[图集]', messages: (cYi?.learning?.messages || []).slice(-6) },
+    { id: 'D07', alias: '乙（主号·情到终时难自遣）', scene: '明确事实（偏好/事件）', contact: cYi, memory: mYi, incoming: contactTextsOf(cYi)[0] || '分享[视频]', messages: (cYi?.learning?.messages || []).slice(0, 10) },
+    { id: 'D08', alias: '乙（主号·情到终时难自遣）', scene: '非真人话术混入（去多闪推广模板）', contact: cYi, memory: mYi, incoming: findMsg(cYi, /多闪/) || '不用等，现在去多闪互聊 火花当天重燃 去多闪', messages: [{ role: 'contact', text: findMsg(cYi, /多闪/) || '不用等，现在去多闪互聊 火花当天重燃 去多闪' }] },
+    { id: 'D09', alias: '丙（主号·乔治）', scene: '长期单向（只点续火花/早上好）', contact: cBing, memory: mBing, incoming: '[续火花]', messages: (cBing?.learning?.messages || []).slice(-6) },
+    { id: 'D10', alias: '丙（主号·乔治）', scene: '伪事实入库负样本（最近一轮）', contact: cBing, memory: mBing, incoming: '[早上好]', messages: (cBing?.learning?.messages || []).slice(0, 6) },
+    { id: 'D11', alias: '丁（主号·没鼻子没眼👀）', scene: '情绪弱负向（对方发 [困][困][困]）', contact: cDing, memory: mDing, incoming: findMsg(cDing, /困/) || '[困][困][困]', messages: [{ role: 'contact', text: findMsg(cDing, /困/) || '[困][困][困]' }] },
+    { id: 'D12', alias: '戊（主号·有鼻子有眼👀）', scene: '极简回复（早上好/嗨）', contact: cWu, memory: mWu, incoming: '[早上好]', messages: (cWu?.learning?.messages || []).slice(-10) },
+    { id: 'D13', alias: '戊（主号·有鼻子有眼👀）', scene: '记忆档切片：英文推理泄漏负样本（无新来信）', contact: cWu, memory: mWu, incoming: '', messages: cWu?.learning?.messages || [] },
+    { id: 'D14', alias: '己（二号·边台）', scene: '跨天全单向（全是我方问候，对方零回复）', contact: cJi, memory: normalizeContactMemory({}, cJi), incoming: '', messages: (cJi?.learning?.messages || []).slice(-10) },
+    { id: 'D15', alias: '庚（二号·情到终时难自遣）', scene: '跨账号同名（二号全我方单向）', contact: cGeng, memory: normalizeContactMemory({}, cGeng), incoming: '', messages: (cGeng?.learning?.messages || []).slice(-10) },
+    { id: 'D18', alias: '辛（二号·②）', scene: '情绪转折弱信号＋口语误解（我特么刚下班）', contact: cXin, memory: mXin, incoming: findMsg(cXin, /下班/) || '我特么刚下班', messages: (cXin?.learning?.messages || []).slice(0, 6) },
+    { id: 'D19', alias: '辛（二号·②）', scene: '话题过期追问（转冷仅分享）', contact: cXin, memory: mXin, incoming: '分享[视频]', messages: (cXin?.learning?.messages || []).slice(-4) },
+    { id: 'D20', alias: '乙（主号·情到终时难自遣）', scene: '无据断言回复负样本（发图集）', contact: cYi, memory: mYi, incoming: '分享[图集]', messages: [{ role: 'contact', text: '分享[图集]' }] },
+    { id: 'D21', alias: '乙（主号·情到终时难自遣）', scene: '记忆档切片：传记类伪事实负样本（无新来信）', contact: cYi, memory: mYi, incoming: '', messages: [] },
+    { id: 'D22', alias: '甲（主号·云研洲）', scene: '记忆档切片：抽取噪声入库负样本（无新来信）', contact: cJia, memory: mJia, incoming: '', messages: [] },
+  ]
+
+  const segmentResults = goldenSegments.map((seg) => {
+    const warmth = evaluateTopicWarmth({
+      contact: seg.contact,
+      incoming: seg.incoming,
+      messages: seg.messages,
+      now: nowMs,
+    })
+    const isPilot = seg.contact?.name === '有鼻子有眼👀'
+    const cleaned = isPilot
+      ? cleanTopicMaterials({ contact: seg.contact, contactMemory: seg.memory, messages: seg.contact?.learning?.messages || [], now: nowMs })
+      : null
+    return {
+      id: seg.id,
+      alias: seg.alias,
+      scene: seg.scene,
+      isPilot,
+      warmth: warmth ? { verdict: warmth.verdict, signals: warmth.signals, unreceivedPrevious: warmth.unreceivedPrevious } : null,
+      cleanedMaterials: cleaned ? { available: cleaned.available.map((x) => x.text), rejectedCount: cleaned.rejected.length } : null,
+    }
+  })
+
+  let totalBlocks = 0
+  let pilotBlocksEvaluated = 0
+  let nonPilotBypassedCount = 0
+  for (const [, state] of [['default', defaultState], ['acc-mtfg63k5', acc2State]]) {
+    for (const c of (state.contacts || [])) {
+      if (EXCLUDED_NAMES.has(c.name)) continue
+      const msgs = Array.isArray(c?.learning?.messages) ? c.learning.messages : []
+      if (!msgs.length) continue
+      const ends = listContactBlockEndIndices(msgs)
+      for (let bIdx = 0; bIdx < ends.length; bIdx += 1) {
+        totalBlocks += 1
+        const prefix = msgs.slice(0, ends[bIdx] + 1)
+        const w = evaluateTopicWarmth({ contact: c, messages: prefix, now: nowMs })
+        if (c.name === '有鼻子有眼👀') {
+          if (w !== null) pilotBlocksEvaluated += 1
+        } else if (w === null) {
+          nonPilotBypassedCount += 1
+        }
+      }
+    }
+  }
+
+  const report = {
+    generatedAt: new Date().toISOString(),
+    goldenSegmentsCount: segmentResults.length,
+    pilotSegmentsCount: segmentResults.filter((s) => s.isPilot).length,
+    nonPilotNullCount: segmentResults.filter((s) => !s.isPilot && s.warmth === null).length,
+    goldenSegments: segmentResults,
+    fullScanTotalBlocks: totalBlocks,
+    pilotBlocksEvaluated,
+    nonPilotBypassedCount,
+  }
+  fs.mkdirSync(path.dirname(REPORT_OUT), { recursive: true })
+  fs.writeFileSync(REPORT_OUT, JSON.stringify(report, null, 2), 'utf8')
+  console.log(`黄金集 20 段话题冷暖回放完成：pilot=${report.pilotSegmentsCount}/${report.goldenSegmentsCount} | 非试点隔离 null=${report.nonPilotNullCount}/${report.goldenSegmentsCount - report.pilotSegmentsCount} | 全量块=${totalBlocks} (试点判定=${pilotBlocksEvaluated}, 非试点跳过=${nonPilotBypassedCount})`)
+  for (const s of segmentResults) {
+    if (s.isPilot) {
+      console.log(`  ${s.id} (${s.alias}) [${s.scene}] -> verdict=${s.warmth?.verdict} signals=[${s.warmth?.signals.join(',')}] unreceived=${s.warmth?.unreceivedPrevious} | cleaned=[${s.cleanedMaterials?.available.join(', ')}] (rejected=${s.cleanedMaterials?.rejectedCount})`)
+    } else {
+      console.log(`  ${s.id} (${s.alias}) [${s.scene}] -> warmth=null (非试点隔离)`)
+    }
+  }
+}
+
+run()

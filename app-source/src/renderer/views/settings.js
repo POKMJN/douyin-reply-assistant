@@ -310,6 +310,9 @@ function settingsView() {
         <div class="field"><label>低落情绪同频测试</label><select data-path="settings.moodLowTest.enabled">
           <option value="on" ${st.moodLowTest?.enabled !== false ? 'selected' : ''}>开启（轻度低落回应）</option><option value="off" ${st.moodLowTest?.enabled === false ? 'selected' : ''}>关闭（保持基线）</option>
         </select></div>
+        <div class="field"><label>话题冷暖试点（v1.3）</label><select data-path="settings.topicWarmth.enabled">
+          <option value="on" ${st.topicWarmth?.enabled !== false ? 'selected' : ''}>开启（仅试点联系人）</option><option value="off" ${st.topicWarmth?.enabled === false ? 'selected' : ''}>关闭（保持基线）</option>
+        </select></div>
         <div class="field"><label>免打扰时段</label><select data-path="settings.quietHours">
           <option value="off" ${!st.quietHours ? 'selected' : ''}>关闭</option><option value="on" ${st.quietHours ? 'selected' : ''}>开启</option>
         </select></div>

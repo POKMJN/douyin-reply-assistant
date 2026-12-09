@@ -52,6 +52,11 @@ const defaults = {
     proactiveChat: { enabled: false, maxPerDay: 2, windowStart: '10:00', windowEnd: '22:00', minIntervalMinutes: 180, sendToDraft: false },
     proactive: { ...DEFAULT_PROACTIVE_SETTINGS },
     moodLowTest: { enabled: true },
+    topicWarmth: {
+      enabled: true,
+      pilotContacts: ['有鼻子有眼👀'],
+      pilotStartDate: '2026-12-08',
+    },
   },
 }
 
@@ -201,6 +206,13 @@ function migrateLegacy(input) {
       moodLowTest: {
         ...defaults.settings.moodLowTest,
         ...(isPlainObject(cleanSettings.moodLowTest) ? cleanSettings.moodLowTest : {}),
+      },
+      topicWarmth: {
+        ...defaults.settings.topicWarmth,
+        ...(isPlainObject(cleanSettings.topicWarmth) ? cleanSettings.topicWarmth : {}),
+        pilotContacts: Array.isArray(cleanSettings.topicWarmth?.pilotContacts)
+          ? cleanSettings.topicWarmth.pilotContacts.filter((x) => typeof x === 'string' && x.trim())
+          : [...defaults.settings.topicWarmth.pilotContacts],
       },
     },
   }

@@ -28,8 +28,7 @@ const appendBootLog = (line) => {
 }
 appendBootLog(`\n[${new Date().toISOString()}] === PROCESS START argv=${JSON.stringify(process.argv)} pid=${process.pid} trial=${isTrialMode} ===\n`)
 const { JsonStorage, normalizeContact } = require('./storage.cjs')
-const { SharedProvidersStore, createSharedProvidersView } = require('./providers-store.cjs')
-const { GlobalMonthlyBudgetLedger } = require('./global-budget.cjs')
+const { SharedProvidersStore } = require('./providers-store.cjs')
 const { DouyinService } = require('./automation.cjs')
 const { AiService, normalizeBaseUrl } = require('./ai-service.cjs')
 const { checkUpdate } = require('./update-service.cjs')
@@ -37,7 +36,6 @@ const { checkUpdate } = require('./update-service.cjs')
 let mainWindow
 let tray
 let providersStore = null
-let globalBudgetLedger = null
 let activeAccount = null
 // 多账号并发服务注册表：accountId -> { storage, ai, douyin }。
 // 所有账号的 worker 常驻并发；切换账号只改变界面展示目标。
@@ -532,14 +530,23 @@ function accountPartition(accountId) {
 
 // 每账号 storage 统一经共享模型列表视图包装：所有账号读写同一份 providers.json
 function makeSharedProvidersView(baseStorage) {
-  return createSharedProvidersView(baseStorage, () => providersStore)
-}
-
-function getGlobalBudgetLedger() {
-  if (!globalBudgetLedger) {
-    globalBudgetLedger = new GlobalMonthlyBudgetLedger({ userDataPath: app.getPath('userData'), monthlyBudgetUsd: 5 })
+  return {
+    get() {
+      const state = baseStorage.get()
+      return { ...state, providers: providersStore ? providersStore.get() : (state.providers || []) }
+    },
+    update(patch) {
+      if (patch && Object.prototype.hasOwnProperty.call(patch, 'providers')) {
+        const { providers, ...rest } = patch
+        if (rest && Object.keys(rest).length) baseStorage.update(rest)
+        if (providersStore) providersStore.save(providers)
+        return this.get()
+      }
+      baseStorage.update(patch)
+      return this.get()
+    },
+    addLog: (entry) => baseStorage.addLog(entry),
   }
-  return globalBudgetLedger
 }
 
 function runDailyResetForAccount(accountId, { dateKey = '', now = Date.now() } = {}) {
@@ -581,21 +588,10 @@ function startAccountServices(accountId) {
   if (services.has(accountId)) return services.get(accountId)
   const dir = path.join(accountRoot(), accountId)
   fs.mkdirSync(dir, { recursive: true })
-  const baseStorage = new JsonStorage(dir)
-  baseStorage.accountDir = dir
-  const wrappedStorage = makeSharedProvidersView(baseStorage)
+  const wrappedStorage = makeSharedProvidersView(new JsonStorage(dir))
   const initDrafts = wrappedStorage.get()?.pendingDrafts || []
   knownDraftIdsByAccount.set(accountId, new Set(initDrafts.map((d) => String(d?.id))))
-  const globalBudget = getGlobalBudgetLedger()
-  const ai = new AiService(wrappedStorage, {
-    memoryDir: path.join(dir, 'contact-memory'),
-    globalBudget,
-    accountId,
-  })
-  try {
-    const rolled = ai.costGate?.rolloverIfNeeded?.()
-    globalBudget.syncAccount(accountId, Number(rolled?.ledger?.monthUsd || 0))
-  } catch {}
+  const ai = new AiService(wrappedStorage)
   ai.costGate?.onUsageRecorded?.(({ snapshot, costLedger }) => {
     emitAccountEvent(accountId, 'budget_updated', { snapshot, costLedger })
   })
@@ -646,7 +642,6 @@ async function clearAccount(accountId, kind) {
     stopAccountServices(accountId)
     await session.fromPartition(accountPartition(accountId)).clearStorageData()
     fs.rmSync(path.join(accountRoot(), accountId), { recursive: true, force: true })
-    try { getGlobalBudgetLedger().removeAccount(accountId) } catch {}
     const next = readAccountIndex()
     const list = next.list.filter((item) => item.id !== accountId)
     const active = next.active === accountId ? (list[0]?.id || null) : next.active
@@ -1072,7 +1067,6 @@ app.whenReady().then(() => {
     writeAccountIndex(index)
   }
   providersStore = new SharedProvidersStore(app.getPath('userData'))
-  globalBudgetLedger = new GlobalMonthlyBudgetLedger({ userDataPath: app.getPath('userData'), monthlyBudgetUsd: 5 })
   appendBootLog(`[${new Date().toISOString()}] starting account services, accounts=${index.list.map(i=>i.id).join(',')}\n`)
   for (const item of index.list) startAccountServices(item.id)
   activeAccount = (index.active && services.has(index.active)) ? index.active : (index.list[0]?.id || null)
