@@ -24,9 +24,9 @@ function makeProviders() {
   ]
 }
 
-test('1. package.json 版本为 1.3.0，settings.topicWarmth 默认值与设置页开关齐全', () => {
+test('1. package.json 版本为 1.3.1，settings.topicWarmth 默认值与设置页开关齐全', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
-  assert.equal(pkg.version, '1.3.0')
+  assert.equal(pkg.version, '1.3.1')
   assert.equal(defaults.settings.topicWarmth.enabled, true)
   assert.deepEqual(defaults.settings.topicWarmth.pilotContacts, [PILOT_NAME])
   assert.equal(defaults.settings.topicWarmth.pilotStartDate, '2026-12-08')

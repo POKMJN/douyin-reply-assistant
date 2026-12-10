@@ -2889,6 +2889,71 @@ class DouyinService {
     this.emitEvent('contacts', { contacts })
     return updated
   }
+
+  async ingestIncomingMessages(contact, fallbackContact = {}) {
+    const name = contact?.name
+    const fallback = (fallbackContact && fallbackContact.name) ? fallbackContact : (contact || {})
+    if (!name || !this.storage?.update) return fallback
+    let visible = []
+    let fallbackReason = ''
+    try {
+      const win = await this.selectConversation(name)
+      const captured = win ? await this.captureVisibleMessages(win) : []
+      visible = Array.isArray(captured) ? captured.map(normalizeHistoryMessage).filter((item) => item.text) : []
+      if (!visible.length) fallbackReason = 'empty'
+    } catch (error) {
+      fallbackReason = `error: ${error?.message || String(error)}`
+    }
+    if (!visible.length) {
+      this.log('burst_ingest_fallback', `${name} 连发整段入账回退单句入账（${fallbackReason || 'empty'}）`, {
+        name,
+        reason: fallbackReason || 'empty',
+      })
+      return this.recordConversationMessage(name, 'contact', contact?.preview, fallback, { human: true })
+    }
+    const state = this.storage.get()
+    const contacts = [...(state.contacts || [])]
+    const index = contacts.findIndex((item) => item.name === name)
+    const current = index >= 0 ? contacts[index] : { ...fallback, id: fallback.id || name, name }
+    const oldMessages = (Array.isArray(current.learning?.messages) ? current.learning.messages : [])
+      .map(normalizeHistoryMessage)
+      .filter((item) => item.text)
+    const nowIso = new Date().toISOString()
+    const visibleWithAt = visible.map((item) => (item.at ? item : { ...item, at: nowIso }))
+    const same = (left, right) => left.role === right.role && left.text === right.text
+    let overlap = 0
+    const maximum = Math.min(oldMessages.length, visibleWithAt.length)
+    for (let size = maximum; size > 0; size -= 1) {
+      if (oldMessages.slice(-size).every((item, idx) => same(item, visibleWithAt[idx]))) {
+        overlap = size
+        break
+      }
+    }
+    const added = visibleWithAt.slice(overlap)
+    const merged = mergeMessageHistory(current.learning?.messages, visibleWithAt)
+    const addedContactMsgs = added
+      .filter((item) => item.role === 'contact')
+      .map((item) => ({ role: 'contact', text: item.text }))
+    const stylePrev = Array.isArray(current.learning?.styleMessages)
+      ? current.learning.styleMessages
+      : (Array.isArray(current.learning?.messages) ? current.learning.messages : [])
+    const styleMessages = mergeMessageHistory(stylePrev, addedContactMsgs)
+    const learning = this.analyzeConversation(merged, current.learning)
+    learning.styleMessages = styleMessages
+    learning.contactStyle = analyzeLanguageStyle(styleMessages, 'contact')
+    learning.ownerStyle = analyzeLanguageStyle(styleMessages, 'me')
+    const updated = { ...current, learning }
+    if (index >= 0) contacts[index] = updated
+    else contacts.push(updated)
+    this.storage.update({ contacts })
+    this.emitEvent('contacts', { contacts })
+    this.log('burst_ingest', `${name} 连发整段入账完成：新增 ${added.length} 条（对方 ${addedContactMsgs.length} 条）`, {
+      name,
+      addedCount: added.length,
+      contactAddedCount: addedContactMsgs.length,
+    })
+    return updated
+  }
   async waitForEditor(win, timeout = 8000) {
     const started = Date.now()
     while (Date.now() - started < timeout) {
@@ -3751,7 +3816,7 @@ class DouyinService {
       }
       return defer(gate.reason || 'gate_blocked')
     }
-    const learnedContact = this.recordConversationMessage(contact.name, 'contact', contact.preview, contact, { human: true })
+    const learnedContact = await this.ingestIncomingMessages(contact, contact)
     // 长期记忆候选：今天尚未提炼的联系人才入列（每天最多一次）
     if (settings.longTermMemory !== false && this.ai?.mineFacts && learnedContact?.learning?.factsUpdatedAt !== today) {
       factCandidates.push(learnedContact)

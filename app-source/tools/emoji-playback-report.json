@@ -1,0 +1,206 @@
+{
+  "generatedAt": "2026-12-10T09:46:17.406Z",
+  "budgetCapUsd": 0.05,
+  "totalFixturesPlanned": 18,
+  "totalCount": 8,
+  "totalEmojiCount": 4,
+  "totalEmojiRate": 0.5,
+  "main16Count": 8,
+  "main16EmojiCount": 4,
+  "main16EmojiRate": 0.5,
+  "byGroup": {
+    "light": {
+      "count": 6,
+      "emojiCount": 4,
+      "emojiRate": 0.6667
+    },
+    "neutral": {
+      "count": 2,
+      "emojiCount": 0,
+      "emojiRate": 0
+    },
+    "forbidden": {
+      "count": 0,
+      "emojiCount": 0,
+      "emojiRate": 0
+    },
+    "spark": {
+      "count": 0,
+      "emojiCount": 0,
+      "emojiRate": 0
+    }
+  },
+  "totalCostUsd": 0.0298878,
+  "stoppedEarly": true,
+  "stoppedReason": "前 8 条花费 $0.029888，全量投影 $0.067248 > $0.05，按规则止损停跑",
+  "items": [
+    {
+      "id": "L01",
+      "group": "light",
+      "kind": "draft",
+      "sceneHint": "mirror",
+      "input": "今天的云好好看☁️",
+      "output": "这个点的云确实好看，多透透气呀 ☁️",
+      "hasEmoji": true,
+      "costUsd": 0.0040824,
+      "cumulativeUsd": 0.0040824,
+      "model": "gemini-4-hydrogen",
+      "usage": {
+        "prompt": 0,
+        "completion": 0,
+        "total": 0
+      },
+      "skipped": false,
+      "rejected": false,
+      "rejectedReason": "",
+      "error": ""
+    },
+    {
+      "id": "L02",
+      "group": "light",
+      "kind": "draft",
+      "sceneHint": "mirror",
+      "input": "分享[贴纸]",
+      "output": "奥原来是这个呀 😄",
+      "hasEmoji": true,
+      "costUsd": 0.0045084,
+      "cumulativeUsd": 0.0085908,
+      "model": "gemini-4-hydrogen",
+      "usage": {
+        "prompt": 0,
+        "completion": 0,
+        "total": 0
+      },
+      "skipped": false,
+      "rejected": false,
+      "rejectedReason": "",
+      "error": ""
+    },
+    {
+      "id": "L03",
+      "group": "light",
+      "kind": "draft",
+      "sceneHint": "light",
+      "input": "早安呀",
+      "output": "下午才起呀，睡得挺香吧 😴",
+      "hasEmoji": true,
+      "costUsd": 0.0026886,
+      "cumulativeUsd": 0.0112794,
+      "model": "gemini-4-hydrogen",
+      "usage": {
+        "prompt": 0,
+        "completion": 0,
+        "total": 0
+      },
+      "skipped": false,
+      "rejected": false,
+      "rejectedReason": "",
+      "error": ""
+    },
+    {
+      "id": "L04",
+      "group": "light",
+      "kind": "draft",
+      "sceneHint": "light",
+      "input": "哈哈哈你这个说法笑死我了",
+      "output": "幸好刹住了，不然就成酸汤面了 😂",
+      "hasEmoji": true,
+      "costUsd": 0.0043032,
+      "cumulativeUsd": 0.0155826,
+      "model": "gemini-4-hydrogen",
+      "usage": {
+        "prompt": 0,
+        "completion": 0,
+        "total": 0
+      },
+      "skipped": false,
+      "rejected": false,
+      "rejectedReason": "",
+      "error": ""
+    },
+    {
+      "id": "L05",
+      "group": "light",
+      "kind": "draft",
+      "sceneHint": "none",
+      "input": "下班啦，晚上吃火锅去",
+      "output": "吃火锅好呀，吃啥锅底",
+      "hasEmoji": false,
+      "costUsd": 0.004446,
+      "cumulativeUsd": 0.0200286,
+      "model": "gemini-4-hydrogen",
+      "usage": {
+        "prompt": 0,
+        "completion": 0,
+        "total": 0
+      },
+      "skipped": false,
+      "rejected": false,
+      "rejectedReason": "",
+      "error": ""
+    },
+    {
+      "id": "L06",
+      "group": "light",
+      "kind": "draft",
+      "sceneHint": "none",
+      "input": "周末去爬山不",
+      "output": "去呀，想去哪座山呢",
+      "hasEmoji": false,
+      "costUsd": 0.0028128,
+      "cumulativeUsd": 0.0228414,
+      "model": "gemini-4-hydrogen",
+      "usage": {
+        "prompt": 0,
+        "completion": 0,
+        "total": 0
+      },
+      "skipped": false,
+      "rejected": false,
+      "rejectedReason": "",
+      "error": ""
+    },
+    {
+      "id": "N01",
+      "group": "neutral",
+      "kind": "draft",
+      "sceneHint": "none",
+      "input": "明天几点集合",
+      "output": "具体几点我忘了，之前定的是几点呀",
+      "hasEmoji": false,
+      "costUsd": 0.0031854,
+      "cumulativeUsd": 0.0260268,
+      "model": "gemini-4-hydrogen",
+      "usage": {
+        "prompt": 0,
+        "completion": 0,
+        "total": 0
+      },
+      "skipped": false,
+      "rejected": false,
+      "rejectedReason": "",
+      "error": ""
+    },
+    {
+      "id": "N02",
+      "group": "neutral",
+      "kind": "draft",
+      "sceneHint": "none",
+      "input": "那个文件我发你邮箱了",
+      "output": "好嘞，我这就去邮箱看看",
+      "hasEmoji": false,
+      "costUsd": 0.003861,
+      "cumulativeUsd": 0.0298878,
+      "model": "gemini-4-hydrogen",
+      "usage": {
+        "prompt": 0,
+        "completion": 0,
+        "total": 0
+      },
+      "skipped": false,
+      "rejected": false,
+      "rejectedReason": "",
+      "error": ""
+    }
+  ]
+}
