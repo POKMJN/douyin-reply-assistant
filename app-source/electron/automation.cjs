@@ -951,9 +951,34 @@ function extractStreakCount(explicitStreak = '', lines = []) {
   return Number((String(labelled || '').match(/\d+/) || [0])[0])
 }
 
-function mergeMessageHistory(previous, visible) {
+function historyMessageKey(item) {
+  return `${item.role}\u0000${item.text}`
+}
+
+function isMessageSubsequence(sub, seq) {
+  if (!sub.length) return true
+  let si = 0
+  for (let i = 0; i < seq.length && si < sub.length; i += 1) {
+    if (seq[i].role === sub[si].role && seq[i].text === sub[si].text) {
+      si += 1
+    }
+  }
+  return si === sub.length
+}
+
+function diffVisibleMessageHistory(previous, visible) {
   const oldMessages = (Array.isArray(previous) ? previous : []).map(normalizeHistoryMessage).filter((item) => item.text)
   const newMessages = (Array.isArray(visible) ? visible : []).map(normalizeHistoryMessage).filter((item) => item.text)
+  if (!newMessages.length) {
+    return { messages: oldMessages.slice(-80), added: [] }
+  }
+  if (!oldMessages.length) {
+    const added = newMessages
+    return { messages: added.slice(-80), added }
+  }
+  if (isMessageSubsequence(newMessages, oldMessages)) {
+    return { messages: oldMessages.slice(-80), added: [] }
+  }
   const same = (left, right) => left.role === right.role && left.text === right.text
   let overlap = 0
   const maximum = Math.min(oldMessages.length, newMessages.length)
@@ -963,7 +988,95 @@ function mergeMessageHistory(previous, visible) {
       break
     }
   }
-  return [...oldMessages, ...newMessages.slice(overlap)].slice(-80)
+  let added
+  if (overlap >= 2) {
+    added = newMessages.slice(overlap)
+  } else {
+    const remainingOld = new Map()
+    for (const item of oldMessages) {
+      const key = historyMessageKey(item)
+      remainingOld.set(key, (remainingOld.get(key) || 0) + 1)
+    }
+    added = []
+    for (const item of newMessages) {
+      const key = historyMessageKey(item)
+      const count = remainingOld.get(key) || 0
+      if (count > 0) {
+        remainingOld.set(key, count - 1)
+      } else {
+        added.push(item)
+      }
+    }
+  }
+  return {
+    messages: [...oldMessages, ...added].slice(-80),
+    added,
+  }
+}
+
+function mergeMessageHistory(previous, visible) {
+  return diffVisibleMessageHistory(previous, visible).messages
+}
+
+function appendHistoryMessage(previous, entry) {
+  const oldMessages = (Array.isArray(previous) ? previous : []).map(normalizeHistoryMessage).filter((item) => item.text)
+  const next = entry ? normalizeHistoryMessage(entry) : null
+  if (!next || !next.text) return oldMessages.slice(-80)
+  return [...oldMessages, next].slice(-80)
+}
+
+function cleanBurstDuplicateBlocks(messages) {
+  const list = Array.isArray(messages) ? messages : []
+  const kept = []
+  const removedBlocks = []
+  let removedCount = 0
+  let i = 0
+  while (i < list.length) {
+    const cur = list[i]
+    const at = typeof cur?.at === 'string' ? cur.at.trim() : ''
+    if (!at) {
+      kept.push(cur)
+      i += 1
+      continue
+    }
+    let j = i + 1
+    while (j < list.length && (typeof list[j]?.at === 'string' ? list[j].at.trim() : '') === at) {
+      j += 1
+    }
+    const runLen = j - i
+    const run = list.slice(i, j)
+    const allMe = runLen >= 3 && run.every((item) => item?.role === 'me')
+    let isContaminated = false
+    if (allMe) {
+      const normPrefix = kept.map(normalizeHistoryMessage).filter((item) => item.text)
+      const normRun = run.map(normalizeHistoryMessage).filter((item) => item.text)
+      if (normRun.length === runLen && normPrefix.length > 0) {
+        const prefixKeys = new Set(normPrefix.map(historyMessageKey))
+        const allSeenBefore = normRun.every((item) => prefixKeys.has(historyMessageKey(item)))
+        if (allSeenBefore && isMessageSubsequence(normRun, normPrefix)) {
+          isContaminated = true
+        }
+      }
+    }
+    if (isContaminated) {
+      removedBlocks.push({
+        startIndex: i,
+        endIndex: j - 1,
+        at,
+        count: runLen,
+        texts: run.map((item) => normalizeHistoryMessage(item).text),
+      })
+      removedCount += runLen
+    } else {
+      for (const item of run) kept.push(item)
+    }
+    i = j
+  }
+  return {
+    messages: kept,
+    removedCount,
+    removedBlocks,
+  }
 }
 
 function isConversationTargetMatch(target, activeName, headerText) {
@@ -2870,14 +2983,14 @@ class DouyinService {
     if (options.modeSource) msgEntry.modeSource = options.modeSource
     if (options.mediaTier) msgEntry.mediaTier = options.mediaTier
     if (options.mood) msgEntry.mood = options.mood
-    // 对话历史保留全部消息（含 AI 生成的），仅用于提供聊天语境
-    const messages = mergeMessageHistory(current.learning?.messages, [msgEntry])
+    // 对话历史保留全部消息（含 AI 生成的），仅用于提供聊天语境；单条真实收发允许合法重复问候
+    const messages = appendHistoryMessage(current.learning?.messages, msgEntry)
     // 风格统计只吸收真人消息：对方的发言、以及本人手动发送/配置的回复；
     // AI 自动生成或自动任务发送的消息不进风格数据，防止 AI 把自己的话当成"本人的说话习惯"越学越像自己。
     const stylePrev = Array.isArray(current.learning?.styleMessages)
       ? current.learning.styleMessages
       : Array.isArray(current.learning?.messages) ? current.learning.messages : []
-    const styleMessages = mergeMessageHistory(stylePrev, human ? [{ role, text: value }] : [])
+    const styleMessages = appendHistoryMessage(stylePrev, human ? { role, text: value } : null)
     const learning = this.analyzeConversation(messages, current.learning)
     learning.styleMessages = styleMessages
     learning.contactStyle = analyzeLanguageStyle(styleMessages, 'contact')
@@ -2915,29 +3028,26 @@ class DouyinService {
     const contacts = [...(state.contacts || [])]
     const index = contacts.findIndex((item) => item.name === name)
     const current = index >= 0 ? contacts[index] : { ...fallback, id: fallback.id || name, name }
-    const oldMessages = (Array.isArray(current.learning?.messages) ? current.learning.messages : [])
-      .map(normalizeHistoryMessage)
-      .filter((item) => item.text)
     const nowIso = new Date().toISOString()
     const visibleWithAt = visible.map((item) => (item.at ? item : { ...item, at: nowIso }))
-    const same = (left, right) => left.role === right.role && left.text === right.text
-    let overlap = 0
-    const maximum = Math.min(oldMessages.length, visibleWithAt.length)
-    for (let size = maximum; size > 0; size -= 1) {
-      if (oldMessages.slice(-size).every((item, idx) => same(item, visibleWithAt[idx]))) {
-        overlap = size
-        break
-      }
-    }
-    const added = visibleWithAt.slice(overlap)
-    const merged = mergeMessageHistory(current.learning?.messages, visibleWithAt)
+    const { messages: merged, added } = diffVisibleMessageHistory(current.learning?.messages, visibleWithAt)
     const addedContactMsgs = added
       .filter((item) => item.role === 'contact')
       .map((item) => ({ role: 'contact', text: item.text }))
-    const stylePrev = Array.isArray(current.learning?.styleMessages)
+    if (added.length === 0 && index >= 0) {
+      this.log('burst_ingest', `${name} 连发整段入账完成：新增 0 条（对方 0 条）`, {
+        name,
+        addedCount: 0,
+        contactAddedCount: 0,
+      })
+      return current
+    }
+    const stylePrev = (Array.isArray(current.learning?.styleMessages)
       ? current.learning.styleMessages
-      : (Array.isArray(current.learning?.messages) ? current.learning.messages : [])
-    const styleMessages = mergeMessageHistory(stylePrev, addedContactMsgs)
+      : (Array.isArray(current.learning?.messages) ? current.learning.messages : []))
+      .map(normalizeHistoryMessage)
+      .filter((item) => item.text)
+    const styleMessages = [...stylePrev, ...addedContactMsgs].slice(-80)
     const learning = this.analyzeConversation(merged, current.learning)
     learning.styleMessages = styleMessages
     learning.contactStyle = analyzeLanguageStyle(styleMessages, 'contact')
@@ -4236,4 +4346,4 @@ class DouyinService {
     if (this.discoveryWindow && !this.discoveryWindow.isDestroyed()) this.discoveryWindow.destroy()
   }
 }
-module.exports = { AUTOMATION_POLL_MS, DouyinService, buildDraftMediaPayload, cacheIncomingVideoFile, computePollDelay, humanReplyDelay, conversationTimeMeta, dailySparkMessage, extractConversationPreview, extractConversationTimeLabel, extractPublicCommentItemText, extractReactAwemeId, extractStreakCount, hasPublicMediaContext, hasReplyablePreviewText, isConversationTargetMatch, isUnavailableMediaReply, isVideoPreview, mediaPreviewKind, mergeMessageHistory, mergePublicMediaContext, normalizeCapturedMedia, normalizeCommentContext, normalizeVisibleMediaContext, normalizeVideoRecognitionMode, pickLatestChatMessageRole, resolveConversationSentAt, resolveSparkTask, shouldDeferConsumptionOnFromMe, shouldUseVideoFrameFallback, videoRecognitionOptions, shouldSleepChatWindow }
+module.exports = { AUTOMATION_POLL_MS, DouyinService, appendHistoryMessage, buildDraftMediaPayload, cacheIncomingVideoFile, cleanBurstDuplicateBlocks, computePollDelay, diffVisibleMessageHistory, humanReplyDelay, conversationTimeMeta, dailySparkMessage, extractConversationPreview, extractConversationTimeLabel, extractPublicCommentItemText, extractReactAwemeId, extractStreakCount, hasPublicMediaContext, hasReplyablePreviewText, isConversationTargetMatch, isUnavailableMediaReply, isVideoPreview, mediaPreviewKind, mergeMessageHistory, mergePublicMediaContext, normalizeCapturedMedia, normalizeCommentContext, normalizeVisibleMediaContext, normalizeVideoRecognitionMode, pickLatestChatMessageRole, resolveConversationSentAt, resolveSparkTask, shouldDeferConsumptionOnFromMe, shouldUseVideoFrameFallback, videoRecognitionOptions, shouldSleepChatWindow }

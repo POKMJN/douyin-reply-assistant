@@ -1639,6 +1639,14 @@ ${ownerMsgsText}
 </output_format>`
 }
 
+function pickSparkFallbackGreeting(nowMs = Date.now()) {
+  const hour = new Date(Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now()).getHours()
+  if (hour >= 5 && hour < 11) return '早呀，今天顺顺当当的，忙归忙别太累着'
+  if (hour >= 11 && hour < 14) return '中午好呀，忙完这阵好好歇一会儿'
+  if (hour >= 14 && hour < 19) return '下午好呀，忙归忙多喝点水歇歇'
+  return '晚上好呀，忙了一天早点歇着别熬太晚'
+}
+
 class AiService {
   constructor(storage, { transport, memoryDir, workCacheFile, pricingPath } = {}) {
     this.storage = storage
@@ -4426,36 +4434,28 @@ ${snippetsText}${pilotSparkCtx ? `\n\n${pilotSparkCtx.timelineBlock}` : ''}
 
 请严格按照上述规则生成 1 条续火花短消息（1 到 2 句纯文本，第一句 <=30 字且带具体锚点，全篇最多 1 个问句放末尾）：`
 
-    let winner = null
-    let out = null
-    let candidateText = ''
+    const MAX_OPENER_ATTEMPTS = 3
+    let lastOpenerViolations = []
 
-    for (const candidate of orderedPool) {
-      try {
-        const base = apiBase(candidate.baseUrl)
-        const cfgTokens = Number(
-          this.pricing?.models?.[candidate.model]?.escalationMaxOutputTokens
-          || this.pricing?.models?.[candidate.model]?.maxOutputTokens
-          || 8192,
-        )
-        const tokenBudget = Math.max(8192, cfgTokens)
+    for (let attempt = 1; attempt <= MAX_OPENER_ATTEMPTS; attempt += 1) {
+      const attemptUserPrompt = attempt === 1
+        ? userPrompt
+        : `${userPrompt}\n\n【重试提示】上一次生成未通过开场策略校验（${lastOpenerViolations.join(',')}），请严格确保第一句不超过30字且包含给定锚点实词，避免无锚点寒暄或禁用开场。`
+
+      let winner = null
+      let out = null
+      let candidateText = ''
+
+      for (const candidate of orderedPool) {
         try {
-          out = await this.post(
-            `${base}/chat/completions`,
-            { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.keyFor(candidate)}` } },
-            JSON.stringify({
-              model: candidate.model,
-              messages: [
-                { role: 'system', content: systemPrompt },
-                { role: 'user', content: userPrompt },
-              ],
-              temperature: 0.65,
-              max_tokens: tokenBudget,
-            }),
-            { retries: 0, timeoutMs: 35000 },
+          const base = apiBase(candidate.baseUrl)
+          const cfgTokens = Number(
+            this.pricing?.models?.[candidate.model]?.escalationMaxOutputTokens
+            || this.pricing?.models?.[candidate.model]?.maxOutputTokens
+            || 8192,
           )
-        } catch (budgetErr) {
-          if (tokenBudget > 2000 && isMaxTokensReject(budgetErr)) {
+          const tokenBudget = Math.max(8192, cfgTokens)
+          try {
             out = await this.post(
               `${base}/chat/completions`,
               { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.keyFor(candidate)}` } },
@@ -4463,167 +4463,218 @@ ${snippetsText}${pilotSparkCtx ? `\n\n${pilotSparkCtx.timelineBlock}` : ''}
                 model: candidate.model,
                 messages: [
                   { role: 'system', content: systemPrompt },
-                  { role: 'user', content: userPrompt },
+                  { role: 'user', content: attemptUserPrompt },
                 ],
                 temperature: 0.65,
-                max_tokens: 2000,
+                max_tokens: tokenBudget,
               }),
               { retries: 0, timeoutMs: 35000 },
             )
-          } else {
-            throw budgetErr
+          } catch (budgetErr) {
+            if (tokenBudget > 2000 && isMaxTokensReject(budgetErr)) {
+              out = await this.post(
+                `${base}/chat/completions`,
+                { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.keyFor(candidate)}` } },
+                JSON.stringify({
+                  model: candidate.model,
+                  messages: [
+                    { role: 'system', content: systemPrompt },
+                    { role: 'user', content: attemptUserPrompt },
+                  ],
+                  temperature: 0.65,
+                  max_tokens: 2000,
+                }),
+                { retries: 0, timeoutMs: 35000 },
+              )
+            } else {
+              throw budgetErr
+            }
           }
+          const rawText = stripTrailingPeriod(cleanGeneratedText(choiceText(out, 240), 240))
+          if (isEmptyOrTooShortReply(rawText, { minChars: 2, minChinese: 2 })) {
+            const emptyErr = new Error('模型返回空内容或异常短回复，切换备用模型')
+            emptyErr.aiResponse = out
+            throw emptyErr
+          }
+          winner = candidate
+          candidateText = rawText
+          this.noteProviderSuccess(winner)
+          break
+        } catch (err) {
+          this.noteProviderFailure(candidate, err)
+          this.storage.addLog?.({
+            type: 'ai_provider_failed',
+            message: `${candidate.name || candidate.model} 续火花生成失败，尝试备用模型`,
+            detail: failureLogDetail(candidate, err, out, 'spark'),
+          })
         }
-        const rawText = stripTrailingPeriod(cleanGeneratedText(choiceText(out, 240), 240))
-        if (isEmptyOrTooShortReply(rawText, { minChars: 2, minChinese: 2 })) {
-          const emptyErr = new Error('模型返回空内容或异常短回复，切换备用模型')
-          emptyErr.aiResponse = out
-          throw emptyErr
+      }
+
+      if (!winner || !out || !candidateText) return null
+
+      const usage = extractUsage(out)
+      this.costGate?.recordUsage?.({ model: winner.model, module: 'spark_task', usage, now: nowMs })
+
+      if (detectFormatLeak(candidateText).leaked || isReasoningLeak(candidateText) || hasEthicsIssue(candidateText)) {
+        return null
+      }
+      if (pilotSparkCtx) {
+        if (!pilotSparkCtx.emojiGate.allowEmoji) {
+          candidateText = candidateText.replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, '').trim()
         }
-        winner = candidate
-        candidateText = rawText
-        this.noteProviderSuccess(winner)
-        break
-      } catch (err) {
-        this.noteProviderFailure(candidate, err)
+        const tlRes = guardDraftTimeline({ draftText: candidateText, messages: pilotSparkCtx.rawMsgsForPilot, now: nowMs })
+        if (tlRes.discarded || !tlRes.ok) {
+          this.storage.addLog?.({
+            type: 'timeline_guard_rejected',
+            message: `${contact?.name || '联系人'} 的续火花文案未通过时间线校验被拦截丢弃`,
+            detail: { name: contact?.name || '', channel: 'spark', rejectedText: candidateText, actions: tlRes.actions, model: winner.model },
+          })
+          return null
+        }
+        if (tlRes.modified) {
+          this.storage.addLog?.({
+            type: 'timeline_guard_rewritten',
+            message: `${contact?.name || '联系人'} 的续火花文案时间线已自动修正`,
+            detail: { name: contact?.name || '', channel: 'spark', before: candidateText, after: tlRes.text, actions: tlRes.actions, model: winner.model },
+          })
+          candidateText = tlRes.text
+        }
+      }
+      const zhCount = (candidateText.match(/[\u4e00-\u9fa5]/g) || []).length
+      if (zhCount < 2 || [...candidateText].length > 80) {
+        return null
+      }
+
+      const openerCheck = validateOpener(candidateText, { anchors })
+      if (!openerCheck.ok) {
+        lastOpenerViolations = openerCheck.violations
         this.storage.addLog?.({
-          type: 'ai_provider_failed',
-          message: `${candidate.name || candidate.model} 续火花生成失败，尝试备用模型`,
-          detail: failureLogDetail(candidate, err, out, 'spark'),
+          type: 'spark_task_draft_opener_rejected',
+          message: `${contact?.name || '联系人'} 的续火花文案未通过开场策略校验（${openerCheck.violations.join(',')}）`,
+          detail: {
+            name: contact?.name || '',
+            violations: openerCheck.violations,
+            text: candidateText,
+            attempt,
+            maxAttempts: MAX_OPENER_ATTEMPTS,
+          },
         })
-      }
-    }
+        if (attempt < MAX_OPENER_ATTEMPTS) continue
 
-    if (!winner || !out || !candidateText) return null
-
-    const usage = extractUsage(out)
-    this.costGate?.recordUsage?.({ model: winner.model, module: 'spark_task', usage, now: nowMs })
-
-    if (detectFormatLeak(candidateText).leaked || isReasoningLeak(candidateText) || hasEthicsIssue(candidateText)) {
-      return null
-    }
-    if (pilotSparkCtx) {
-      if (!pilotSparkCtx.emojiGate.allowEmoji) {
-        candidateText = candidateText.replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, '').trim()
-      }
-      const tlRes = guardDraftTimeline({ draftText: candidateText, messages: pilotSparkCtx.rawMsgsForPilot, now: nowMs })
-      if (tlRes.discarded || !tlRes.ok) {
+        const fallbackText = pickSparkFallbackGreeting(nowMs)
         this.storage.addLog?.({
-          type: 'timeline_guard_rejected',
-          message: `${contact?.name || '联系人'} 的续火花文案未通过时间线校验被拦截丢弃`,
-          detail: { name: contact?.name || '', channel: 'spark', rejectedText: candidateText, actions: tlRes.actions, model: winner.model },
+          type: 'spark_task_draft_opener_fallback',
+          message: `${contact?.name || '联系人'} 的续火花开场校验连续 ${MAX_OPENER_ATTEMPTS} 次未通过，回退普通问候`,
+          detail: {
+            name: contact?.name || '',
+            attempts: MAX_OPENER_ATTEMPTS,
+            lastViolations: openerCheck.violations,
+            rejectedText: candidateText,
+            fallbackText,
+            model: winner.model,
+          },
+        })
+        return {
+          ok: true,
+          text: fallbackText,
+          anchors: [],
+          openerType: 'fallback_greeting',
+          fallback: true,
+          attempts: MAX_OPENER_ATTEMPTS,
+          model: winner.model,
+          provider: winner.name,
+          usage,
+        }
+      }
+
+      // 防编造出处自检
+      const groundedMem = {
+        callName: contactMem?.callName || '',
+        facts: verifiedFacts,
+        mentionedEvents: [],
+        preferences: [],
+        unfinishedTopics: unfinishedTopics.map((t) => ({ text: t.text, at: t.at })),
+        recentSummary: [],
+      }
+      const recallCheck = checkMemoryRecallGuard(candidateText, groundedMem, { facts: verifiedFacts }, nowMs)
+      const groundedCorpus = [
+        ...verifiedFacts.map((f) => `${f.text} ${f.source_quote}`),
+        ...unfinishedTopics.map((t) => t.text),
+        ...recentSnippets.map((m) => m.text),
+        ...(pilotSparkCtx ? pilotSparkCtx.cleanedMaterials.available.map((m) => m.text) : []),
+      ].join('\n')
+
+      const ENTITY_NOUN_RE = /(?:北京|上海|广州|深圳|杭州|成都|重庆|武汉|西安|南京|银川|郑州|医院|住院|手术|生病|发烧|离职|辞职|面试|考试|考研|考公|搬家|结婚|离婚|分手|演唱会|机票|高铁|出差|加班|猫|狗|宠物|咖啡机|吉他|相机|驾照|驾校|毕业|生日|旅游|露营|火锅|奶茶)/g
+      const mentionedEntities = candidateText.match(ENTITY_NOUN_RE) || []
+      const ungroundedEntity = mentionedEntities.find((ent) => !groundedCorpus.includes(ent))
+
+      const quotedClaims = [...candidateText.matchAll(/[「“"]([^」”"]{2,24})[」”"]/g)].map((m) => m[1])
+      const ungroundedQuote = quotedClaims.find((q) => {
+        const toks = extractAnchorTokens(q)
+        return toks.length > 0 && !toks.some((tok) => groundedCorpus.toLowerCase().includes(tok))
+      })
+
+      const memoryClaimMatch = candidateText.match(/(?:上次|之前|记得|听说|你提过|你说过|你之前|那次|当时)([^，。！？!?]{2,20})/)
+      let ungroundedMemoryRef = false
+      if (memoryClaimMatch) {
+        const refTokens = extractAnchorTokens(memoryClaimMatch[1])
+        if (refTokens.length > 0 && !refTokens.some((tok) => groundedCorpus.toLowerCase().includes(tok))) {
+          ungroundedMemoryRef = true
+        }
+      }
+
+      if (recallCheck.blocked || ungroundedEntity || ungroundedQuote || ungroundedMemoryRef) {
+        const reason = recallCheck.blocked
+          ? recallCheck.reason
+          : (ungroundedEntity ? `ungrounded_entity:${ungroundedEntity}` : (ungroundedQuote ? `ungrounded_quote:${ungroundedQuote}` : 'ungrounded_memory_reference'))
+        this.storage.addLog?.({
+          type: 'spark_task_draft_fabrication_rejected',
+          message: `${contact?.name || '联系人'} 的续火花文案触发防编造自检（${reason}），已拦截`,
+          detail: { name: contact?.name || '', reason, rejectedText: candidateText },
         })
         return null
       }
-      if (tlRes.modified) {
-        this.storage.addLog?.({
-          type: 'timeline_guard_rewritten',
-          message: `${contact?.name || '联系人'} 的续火花文案时间线已自动修正`,
-          detail: { name: contact?.name || '', channel: 'spark', before: candidateText, after: tlRes.text, actions: tlRes.actions, model: winner.model },
-        })
-        candidateText = tlRes.text
+
+      let pilotHasEmoji = false
+      if (pilotSparkCtx && contact?.name) {
+        pilotHasEmoji = /\p{Extended_Pictographic}/u.test(candidateText)
+        let nextPilotState = pilotSparkCtx.baseWarmthState
+        if (pilotSparkCtx.shouldSwitchTopic && pilotSparkCtx.selectedMaterial) {
+          nextPilotState = recordDeliveredMaterial(nextPilotState, pilotSparkCtx.selectedMaterial, { channel: 'spark', now: nowMs })
+          this.storage.addLog?.({
+            type: 'topic_warmth_switch',
+            message: `${contact.name} 续火花触发换话题，已使用素材「${pilotSparkCtx.selectedMaterial.text.slice(0, 24)}」`,
+            detail: {
+              name: contact.name,
+              channel: 'spark',
+              materialId: pilotSparkCtx.selectedMaterial.id,
+              materialText: pilotSparkCtx.selectedMaterial.text,
+              verdict: pilotSparkCtx.warmthResult.verdict,
+            },
+          })
+        }
+        nextPilotState.lastWarmth = {
+          verdict: pilotSparkCtx.warmthResult.verdict,
+          signals: pilotSparkCtx.warmthResult.signals,
+          at: new Date(nowMs).toISOString(),
+        }
+        try { this.memory.recordTopicWarmthState(contact, nextPilotState, nowMs) } catch { /* ignore */ }
+        this.syncPilotTopicWarmthToContact(contact.name, nextPilotState)
+      }
+
+      return {
+        ok: true,
+        text: candidateText,
+        anchors,
+        openerType: openerCheck.openerType,
+        model: winner.model,
+        provider: winner.name,
+        usage,
+        attempts: attempt,
+        ...(pilotSparkCtx ? { hasEmoji: pilotHasEmoji, topicWarmth: pilotSparkCtx.warmthResult } : {}),
       }
     }
-    const zhCount = (candidateText.match(/[\u4e00-\u9fa5]/g) || []).length
-    if (zhCount < 2 || [...candidateText].length > 80) {
-      return null
-    }
-
-    const openerCheck = validateOpener(candidateText, { anchors })
-    if (!openerCheck.ok) {
-      this.storage.addLog?.({
-        type: 'spark_task_draft_opener_rejected',
-        message: `${contact?.name || '联系人'} 的续火花文案未通过开场策略校验（${openerCheck.violations.join(',')}）`,
-        detail: { name: contact?.name || '', violations: openerCheck.violations, text: candidateText },
-      })
-      return null
-    }
-
-    // 防编造出处自检
-    const groundedMem = {
-      callName: contactMem?.callName || '',
-      facts: verifiedFacts,
-      mentionedEvents: [],
-      preferences: [],
-      unfinishedTopics: unfinishedTopics.map((t) => ({ text: t.text, at: t.at })),
-      recentSummary: [],
-    }
-    const recallCheck = checkMemoryRecallGuard(candidateText, groundedMem, { facts: verifiedFacts }, nowMs)
-    const groundedCorpus = [
-      ...verifiedFacts.map((f) => `${f.text} ${f.source_quote}`),
-      ...unfinishedTopics.map((t) => t.text),
-      ...recentSnippets.map((m) => m.text),
-      ...(pilotSparkCtx ? pilotSparkCtx.cleanedMaterials.available.map((m) => m.text) : []),
-    ].join('\n')
-
-    const ENTITY_NOUN_RE = /(?:北京|上海|广州|深圳|杭州|成都|重庆|武汉|西安|南京|银川|郑州|医院|住院|手术|生病|发烧|离职|辞职|面试|考试|考研|考公|搬家|结婚|离婚|分手|演唱会|机票|高铁|出差|加班|猫|狗|宠物|咖啡机|吉他|相机|驾照|驾校|毕业|生日|旅游|露营|火锅|奶茶)/g
-    const mentionedEntities = candidateText.match(ENTITY_NOUN_RE) || []
-    const ungroundedEntity = mentionedEntities.find((ent) => !groundedCorpus.includes(ent))
-
-    const quotedClaims = [...candidateText.matchAll(/[「“"]([^」”"]{2,24})[」”"]/g)].map((m) => m[1])
-    const ungroundedQuote = quotedClaims.find((q) => {
-      const toks = extractAnchorTokens(q)
-      return toks.length > 0 && !toks.some((tok) => groundedCorpus.toLowerCase().includes(tok))
-    })
-
-    const memoryClaimMatch = candidateText.match(/(?:上次|之前|记得|听说|你提过|你说过|你之前|那次|当时)([^，。！？!?]{2,20})/)
-    let ungroundedMemoryRef = false
-    if (memoryClaimMatch) {
-      const refTokens = extractAnchorTokens(memoryClaimMatch[1])
-      if (refTokens.length > 0 && !refTokens.some((tok) => groundedCorpus.toLowerCase().includes(tok))) {
-        ungroundedMemoryRef = true
-      }
-    }
-
-    if (recallCheck.blocked || ungroundedEntity || ungroundedQuote || ungroundedMemoryRef) {
-      const reason = recallCheck.blocked
-        ? recallCheck.reason
-        : (ungroundedEntity ? `ungrounded_entity:${ungroundedEntity}` : (ungroundedQuote ? `ungrounded_quote:${ungroundedQuote}` : 'ungrounded_memory_reference'))
-      this.storage.addLog?.({
-        type: 'spark_task_draft_fabrication_rejected',
-        message: `${contact?.name || '联系人'} 的续火花文案触发防编造自检（${reason}），已拦截`,
-        detail: { name: contact?.name || '', reason, rejectedText: candidateText },
-      })
-      return null
-    }
-
-    let pilotHasEmoji = false
-    if (pilotSparkCtx && contact?.name) {
-      pilotHasEmoji = /\p{Extended_Pictographic}/u.test(candidateText)
-      let nextPilotState = pilotSparkCtx.baseWarmthState
-      if (pilotSparkCtx.shouldSwitchTopic && pilotSparkCtx.selectedMaterial) {
-        nextPilotState = recordDeliveredMaterial(nextPilotState, pilotSparkCtx.selectedMaterial, { channel: 'spark', now: nowMs })
-        this.storage.addLog?.({
-          type: 'topic_warmth_switch',
-          message: `${contact.name} 续火花触发换话题，已使用素材「${pilotSparkCtx.selectedMaterial.text.slice(0, 24)}」`,
-          detail: {
-            name: contact.name,
-            channel: 'spark',
-            materialId: pilotSparkCtx.selectedMaterial.id,
-            materialText: pilotSparkCtx.selectedMaterial.text,
-            verdict: pilotSparkCtx.warmthResult.verdict,
-          },
-        })
-      }
-      nextPilotState.lastWarmth = {
-        verdict: pilotSparkCtx.warmthResult.verdict,
-        signals: pilotSparkCtx.warmthResult.signals,
-        at: new Date(nowMs).toISOString(),
-      }
-      try { this.memory.recordTopicWarmthState(contact, nextPilotState, nowMs) } catch { /* ignore */ }
-      this.syncPilotTopicWarmthToContact(contact.name, nextPilotState)
-    }
-
-    return {
-      ok: true,
-      text: candidateText,
-      anchors,
-      openerType: openerCheck.openerType,
-      model: winner.model,
-      provider: winner.name,
-      usage,
-      ...(pilotSparkCtx ? { hasEmoji: pilotHasEmoji, topicWarmth: pilotSparkCtx.warmthResult } : {}),
-    }
+    return null
   }
 }
 
