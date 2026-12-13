@@ -31,7 +31,7 @@ const { resolveEffectiveMode, capMediaFrames } = require('./mode-resolver.cjs')
 const { CostGate, loadPricingConfig } = require('./cost-gate.cjs')
 const { WorkCacheStore, resolveWorkKey } = require('./work-cache.cjs')
 const { transcribeLocalAudio, findSherpaConfig, countEffectiveAsrChars } = require('./asr-engine.cjs')
-const { evaluateCommentConsensus, arbitrateVisualAndConsensus } = require('./comment-consensus.cjs')
+const { evaluateCommentConsensus, arbitrateVisualAndConsensus, gradeCommentSignals } = require('./comment-consensus.cjs')
 const { OPENER_TYPES, BANNED_OPENERS, STRATEGY_TEXT, validateOpener, extractAnchorTokens } = require('./proactive-opener.cjs')
 const { hasDeferralPhrase, parseVetoResult } = require('./proactive-engine.cjs')
 const { evaluateMoodLowGate, extractRecentContactBlockText } = require('./mood-gate.cjs')
@@ -759,7 +759,7 @@ function buildEmojiSceneGuidance({ allowEmoji = false, incomingText = '', isSpar
 const TONE_STYLE_BLOCK = `【说话口气（固定风格，任何话题都按这个来）】
 - 【先咬细节，再谈口气】开口前先从证据里锁定一个具体细节：谁做了什么、哪个动作、哪个反转点、对方刚说的哪个词。整句回复必须咬住这个细节说，而且咬住的必须是“主体＋动作/事件”的完整事实——谁（哪个人、哪只猫、哪条狗、哪个具体物件）做了什么，回复里要把主体点出来，不许只剩动作把主角丢掉；主体是动物或具体物件时，那往往正是这类内容的看点，更要在话里带上它。口气只负责把这句话说得随口（短句、语气词、松弛感），不许拿一层口气盖住内容、拿空话顶替细节。内容和口气冲突时，永远保内容。
 - 【禁万能夸】“太绝了”“没谁了”“绝了”“太牛了”“真厉害”这类不指向任何具体细节的空夸，禁止单独成句。要夸就把评价和细节绑在同一句里：夸的是哪个动作、哪个瞬间，话里必须点得出来（比如夸“猫推完花瓶还装无辜”这个点），不能只剩一句夸。
-- 【画面细节词上锁】“眼神、表情、脸色、动作”这类画面细节词，只有正片帧或原图里确实看得见才许写；看不见就绕开，改说证据里能确认的事件和情节（如标题、评论或对方原话里讲清的“把花瓶推下去了”），绝不凭感觉编一个画面细节出来。
+- 【画面细节词上锁】“眼神、表情、脸色、动作”这类画面细节词，只有正片帧或原图里确实看得见才许写；看不见就绕开，改说证据里能确认的事件和情节（如评论或对方原话里讲清的“把花瓶推下去了”），绝不凭感觉编一个画面细节出来。
 - 素白普通话短句，一条消息只说一个意思，能短就短。先顺着对方这句话接住：同意、接话或表示听到了的时候，可以先用“对呀”起头再说自己的，不要一上来就另起话题。
 - 语气词只用“呀、呢、吧”在句尾自然软化，像随口说话，不要每句都挂，更不要连堆两个以上；恍然或确认时可以用“奥”，如“奥那行吧”“奥我知道了”。
 - 话题聊完或要收住时，可以用“行吧”“那行吧”“那行叭”轻轻收尾，不要硬找话拖长。
@@ -776,7 +776,7 @@ const TONE_STYLE_BLOCK = `【说话口气（固定风格，任何话题都按这
 - 正例：作品讲“自制辣椒酱翻车”→回“翻车成这样了，还能吃吗”。接住“翻车了还能不能吃”这个真问题，不绕。
 - 反例：“哈哈哈这颜色看着就够劲儿，翻车现场吗”——“够劲儿”是万能话、哪都能套，“翻车现场吗”只是把标题换个说法，没接住真问题，不许这么回。
 【人情味 v4：先有体感，再咬细节——这条对主模型和备用模型一视同仁】
-- 开口顺序固定：先说看完的第一反应（身体或情绪上的直觉：心一紧、鼻子一酸、手腕酸、被逗乐、看愣了、心里一热），再咬细节。不要先下判断后补感受，也不要只剩感受、没有细节。
+- 开口顺序固定：先说看完的第一反应（身体或情绪上的直觉：心一紧、鼻子一酸、手腕酸、被逗乐、心里一热），再咬细节。不要先下判断后补感受，也不要只剩感受、没有细节。
 - 开口前先在心里过一遍：发帖人发这条想要什么（求笑、求安慰、求支招、求共鸣、炫耀一下），你站在他那边回，不当场外打分的裁判，不说教、不算账、不站对面。
 - 策略要轮换：搞笑的可以接梗，感人的就安慰，求助的就给一个能动手的小建议，严肃的就不抖机灵。不是每条都要搞笑，安静的一句也可以是最暖的。
 - 咬住的细节必须是“主体＋动作/事件”的完整事实，主体必须在回复里出现，没有例外。光秃秃的感叹（“真是太可爱了呀”“挺心酸的呀”“太逗了”）一律不许单独成句。
@@ -1132,7 +1132,7 @@ function hasMoodLowSelfFabrication(replyText, contact = {}) {
 }
 
 // ---- 核心 prompt：聊天回复（Gemini 分段结构 + 引擎分层上下文）----
-function buildChatPrompt(contact, incoming = '', skills = [], { media = null, mediaAnalysis = '', memoryBlock = '', isPublicComment = false, now = Date.now(), disableJoke = false, hardSignals = null, emotionState = null, enablePiggyback = true, moodLow = false, pilotTopicWarmth = null } = {}) {
+function buildChatPrompt(contact, incoming = '', skills = [], { media = null, mediaAnalysis = '', memoryBlock = '', isPublicComment = false, now = Date.now(), disableJoke = false, hardSignals = null, emotionState = null, enablePiggyback = true, moodLow = false, pilotTopicWarmth = null, hasMedia: hasMediaOpt = false, recentMediaStarts: recentMediaStartsOpt = null } = {}) {
   const profile = contact?.profile || {}
   const rawLearning = contact?.learning || {}
   const learning = {
@@ -1150,7 +1150,15 @@ function buildChatPrompt(contact, incoming = '', skills = [], { media = null, me
   const time = timeContext(now)
   const replyTiming = incomingTimeContext(contact?._incomingMeta || {}, now)
   const disclosure = contact?._showAiModelLabel === false ? '实际发送消息不会附加模型名称。' : '实际发送消息会明确标注当前 AI 模型，但正文必须像真人聊天。'
-  const hasMedia = Boolean(mediaAnalysis || (media && (media.frames?.length || media.audioTranscript || media.videoPageTitle || media.videoPageDescription)))
+  const hasMedia = Boolean(
+    hasMediaOpt
+    || mediaAnalysis
+    || (media && (
+      media.frames?.length
+      || countEffectiveAsrChars(media.audioTranscript || '') >= 5
+      || (Array.isArray(media.videoComments) && media.videoComments.length && media.commentGrade !== 'none')
+    )),
+  )
   const publicComment = Boolean(isPublicComment || isPublicCommentContext(contact))
   const resolvedMemoryBlock = publicComment ? '' : String(memoryBlock || contact?._memoryBlock || '').trim()
   const signalInfo = hardSignals || contact?._hardSignals || (!publicComment ? detectHardSignals({ incoming, messages: rawLearning.messages, learning: rawLearning, incomingMeta: contact?._incomingMeta, now }) : { hit: false })
@@ -1177,19 +1185,34 @@ function buildChatPrompt(contact, incoming = '', skills = [], { media = null, me
     return t && t !== '自动跟随语境' ? t : ''
   })()
 
+  const recentMediaStarts = (() => {
+    if (Array.isArray(recentMediaStartsOpt) && recentMediaStartsOpt.length) {
+      return recentMediaStartsOpt.slice(-5)
+    }
+    const hist = Array.isArray(rawLearning.mediaReplyHistory) ? rawLearning.mediaReplyHistory : []
+    const src = hist.length
+      ? hist.map((item) => (typeof item === 'string' ? item : item?.text || '')).filter(Boolean)
+      : realChatTexts(rawLearning.messages, 'me', 5)
+    return [...new Set(src.map((s) => stripAiPrefix(String(s || '')).replace(/^[\s\p{P}]+/u, '').slice(0, 6)).filter(Boolean))].slice(-5)
+  })()
+  const recentAvoidLine = recentMediaStarts.length
+    ? `\n7. 【动态避重硬规则】：最近已发过媒体回复开头为（${recentMediaStarts.join(' / ')}），本次回复严禁复用相同开头前 6 字或近似句式！`
+    : ''
+
   const mediaRules = hasMedia ? `
 <media_rules>
 本次对方发来了视频或作品分享。
 【视频/图集回复极简黄金法则】：
-1. 防封面党与反转优先：以高赞评论揭示的情绪基调与核心反转为第一准绳；画面里谁在场、什么动作、什么场景这类事实只认正片关键帧，评论再热闹也不许拿来脑补画面细节；如果收到的是封面海报（低置信度），绝对禁止按封面的夸张表情、人物或静态大字编造剧情！你就是一个刚刚刷到这条作品的好友，给出最直觉的第一反应。
-2. 严禁死板复读与标签硬套：标题、文案或话题标签（如“#某某”、“来自视频某某”）仅供参考背景，绝对禁止像背诵课文一样生硬复读话题标签或标题原话！
+1. 唯一回复依据只有【视频理解（正片关键帧/口播）】与【评论区理解】：只认正片关键帧与本地口播，以及经分级准入的评论区信号；画面里谁在场、什么动作、什么场景这类事实只认正片关键帧，评论再热闹也不许拿来脑补或补充画面细节；如果收到的是封面海报（低置信度），绝对禁止按封面的夸张表情、人物或静态大字编造剧情！
+2. 严禁复述标题、话题标签或作者名：绝对禁止复述作品标题、话题标签（如“#某某”）或作者名，标题与作者名不作为回复内容依据！
 3. 严禁像影评人或老师写评语一样总结归纳（坚决不出现“展现了...的幽默”、“生动表现了...”、“让人感同身受”等任何 AI 说明文套话，违者判为严重违规）。
-4. 语气极其口语化、接地气、松弛自然，多用日常口语短句（如“笑死我了”、“这也太真实了”、“直接看愣了”、“救命啊”、“当时人麻了”、“太秀了这操作”等，但不要刻意生搬硬套）。口气细节同时按下面【说话口气】执行：短句随口、呀/呢软化、哈哈哈必须带下文、不用方括号表情。
+4. 语气自然接地气且禁用套话黑名单：像熟人随口聊天，按具体动作/细节说话。严禁使用套话黑名单（看乐了、看愣了、我也刷到了、笑死、绝了、这谁顶得住、先收着、明天看），严禁声称自己刷到过/看过，严禁作出“先收着/晚点看/明天看”等假承诺。口气细节同时按下面【说话口气】执行：短句随口、呀/呢软化、哈哈哈必须带下文、不用方括号表情。
 5. 严格字数控制：整条回复控制在 6 到 18 个字以内！短小精悍，随口一说，绝不写长句子。
 6. 【严禁旧话题污染与反向喝彩】：
 - 当前分享的是一个全新独立的作品/图集/视频，与之前几轮聊天的主题无关！绝对禁止把上一轮的历史话题（如特定游戏、角色、机甲、工作等）硬套在当前新作品上！
-- 严格保持情绪基调一致：如果作品标题、文案或评论带有沮丧、惨败、破防、遗憾、难过色彩（如0-8惨败、输了、白给、难受、哭晕），绝对禁止反向喝彩或欢呼（严禁回复“一路赢到底”、“太强了”等南辕北辙的荒谬内容）！
-- 若缺少画面证据或内容不详，宁可保守随口简短回应（如“这个太搞笑了”、“我也刷到了”、“直接蚌埠住了”），绝不无端捏造胜利或具体剧情。
+- 严格保持情绪基调一致：如果视频理解或评论区带有沮丧、惨败、破防、遗憾、难过色彩，绝对禁止反向喝彩或欢呼（严禁回复“一路赢到底”、“太强了”等南辕北辙的荒谬内容）！
+- 若缺少画面证据或无法看清，宁可保守客观简短回应或输出 [不回复]，绝不无端捏造具体剧情或假装自己刷到过。
+7. 【开头与接话角度轮换】：连续两轮不要复用相同开头结构（可在直述画面动作、针对反差轻发问、顺着情绪轻附和、极短白描反应间轮换），短句（6-15字）与中句（16-20字）自然交替；仅依据已有真实依据，绝不为换花样编造细节。${recentAvoidLine ? `\n${recentAvoidLine.replace(/^\n7\./, '8.')}` : ''}
 </media_rules>` : ''
 
   const memorySection = resolvedMemoryBlock ? `
@@ -1325,42 +1348,55 @@ function buildChatMessages(contact, incoming, media, mediaAnalysis = '', skills 
   const frames = Array.isArray(media?.frames) ? media.frames : []
   const analysis = String(mediaAnalysis || '').replace(/\s+/g, ' ').trim().slice(0, 900)
   const audioTranscript = media?.audioTranscript ? `视频音频转写：${media.audioTranscript}\n` : ''
-  const publicInfo = [
-    media?.videoPageTitle ? `标题：${media.videoPageTitle}` : '',
-    media?.videoPageDescription ? `文案：${media.videoPageDescription}` : '',
-  ].filter(Boolean).join('；')
   const commentsList = (Array.isArray(media?.videoComments) ? media.videoComments : []).slice(0, 20)
   const arbitration = media?.arbitration || null
-  let commentText = ''
-  if (arbitration) {
-    if (arbitration.splitZeroed) {
-      commentText = '评论裁决：评论区正反分裂，评论权重已清零，只认画面与口播事实。\n'
-    } else if (arbitration.vetoedByVisualAudio) {
-      commentText = '评论裁决：评论与画面/口播物理事实冲突，画面与音频一票否决（只可调侃网友玩梗或忽略）。\n'
-    } else if (arbitration.useConsensus && arbitration.consensusSummary) {
-      commentText = `高共识评论方向（仅用于亚文化解码/共鸣/反转/定调，禁复述真人私事猜测）：${String(arbitration.consensusSummary).slice(0, 180)}\n`
+  const inferredCommentGrade = (() => {
+    if (options?.commentGrade) return options.commentGrade
+    if (media?.commentGrade) return media.commentGrade
+    if (arbitration?.splitZeroed || arbitration?.vetoedByVisualAudio) return 'none'
+    if (arbitration?.useConsensus) return 'strong'
+    if (commentsList.length) {
+      return gradeCommentSignals(media?.structuredComments || commentsList, {
+        consensusResult: media?.consensus || null,
+        arbitration,
+      }).grade
     }
-  } else if (commentsList.length) {
-    commentText = `热评参考（感受视频笑点与氛围，勿直接引用具体评论或提评论区）：${commentsList.map((item, index) => `${index + 1}. ${String(item).slice(0, 40)}`).join(' / ')}\n`
+    return 'none'
+  })()
+  let commentText = ''
+  if (arbitration?.splitZeroed) {
+    commentText = '评论裁决：评论区正反分裂，评论权重已清零，只认画面与口播事实。\n'
+  } else if (arbitration?.vetoedByVisualAudio) {
+    commentText = '评论裁决：评论与画面/口播物理事实冲突，画面与音频一票否决（严禁采纳错误评论）。\n'
+  } else if (inferredCommentGrade === 'strong') {
+    const strongSummary = arbitration?.consensusSummary
+      || media?.consensus?.consensus?.summary
+      || options?.commentSummary
+      || gradeCommentSignals(media?.structuredComments || commentsList).summary
+      || commentsList.slice(0, 3).join('；')
+    if (strongSummary) {
+      commentText = `高共识评论方向（强信号：允许结合共识具体接梗，但绝对禁止脑补或补充画面中未出现的情节/细节，禁复述真人私事猜测）：${String(strongSummary).slice(0, 180)}\n`
+    }
+  } else if (inferredCommentGrade === 'weak' && commentsList.length) {
+    commentText = `评论区情绪氛围参考（弱信号：只可顺着整体情绪氛围轻轻接话，绝对禁止具体接梗或展开单条评论里的具体名词/故事；勿直接引用评论或提评论区）：${commentsList.slice(0, 8).map((item, index) => `${index + 1}. ${String(item).slice(0, 40)}`).join(' / ')}\n`
   }
-  const publicInfoText = publicInfo ? `视频公开页信息：${publicInfo}\n` : ''
   const isMetadataOnly = Boolean(options?.metadataOnly)
-  const hasMediaContext = isMetadataOnly || frames.length > 0 || Boolean(analysis) || Boolean(media?.audioTranscript) || Boolean(publicInfoText) || Boolean(commentText)
-  const isLowInfoMedia = hasMediaContext && frames.length === 0 && !analysis && commentsList.length === 0
+  const hasMediaContext = Boolean(options?.hasMedia) || isMetadataOnly || frames.length > 0 || Boolean(analysis) || Boolean(media?.audioTranscript) || Boolean(commentText)
+  const isLowInfoMedia = hasMediaContext && frames.length === 0 && !analysis && inferredCommentGrade === 'none'
   const lowInfoNotice = isMetadataOnly
-    ? '注意：本次分享仅获取到平台作者/日期/点赞元数据，未解码出画面、口播或评论内容。严禁把作者名或标题词当作风景、地点或剧情去夸赞/展开，禁止对作品内容作任何具体断言；只允许发一句不含内容主张的简短反应（如“先收着了，晚点再看”）或输出 [不回复]。\n'
-    : (isLowInfoMedia ? '注意：本次分享缺少详细画面与评论，这是一个全新的独立作品，与历史聊天话题无直接关联。绝对不要沿用上一轮旧话题或旧游戏内容，必须根据当前作品标题/文案保守简短回应。\n' : '')
+    ? '注意：本次分享未解码出有效画面、口播或可用评论信号。严禁对作品内容作任何具体断言，只允许简短客观说明没加载出来/看不了并把话头交回对方，或输出 [不回复]；严禁作出“先收着/晚点看/明天看”等假承诺。\n'
+    : (isLowInfoMedia ? '注意：本次分享缺少详细画面，这是一个全新的独立作品，与历史聊天话题无直接关联。绝对不要沿用上一轮旧话题或旧游戏内容，仅结合可用口播或情绪氛围简短回应。\n' : '')
   const frameLabelsLine = Array.isArray(media?.frameLabels) && media.frameLabels.length ? `画面顺序：${media.frameLabels.join('；')}。视频两帧冲突时以 75% 结局帧为准。\n` : ''
   const frameNote = !frames.length
     ? (isMetadataOnly
-        ? '仅存在作者/发布时间等平台元数据，严禁猜测画面、风景或剧情，只发不含内容主张的安全短反应或 [不回复]。'
-        : '结合能确认的文案情境自然接话；注意聚焦画面真实生活感与第一反应，不要生硬背诵标题或话题标签，更不要声称未加载或要求对方截图。')
+        ? '无有效画面/口播/评论信号，严禁猜测画面、风景或剧情，严禁假承诺，只发客观短反馈或 [不回复]。'
+        : '结合能确认的口播与评论氛围自然接话；聚焦真实第一反应，严禁复述任何标题、话题标签或作者名，更不要声称自己刷到过。')
     : media?.isCover
-      ? '以下图片只是封面海报（低置信度，仅供参考），不可作为正片剧情依据，绝对禁止按封面的人物表情、动作或大字脑补剧情。结合能确认的文案与评论情境自然接话。'
+      ? '以下图片只是封面海报（低置信度，仅供参考），不可作为正片剧情依据，绝对禁止按封面的人物表情、动作或大字脑补剧情。结合能确认的口播与评论氛围自然接话。'
       : media?.captureSource === 'aweme_images_data'
         ? '以下是该图文的原图序列，必须按顺序看完。第 1 张通常只是引流封面，事实、矛盾与反转多在后续图片里，禁止只盯第一张的大字或人物下结论。'
-        : '以下是正片关键帧（真实解码画面）。请结合真实画面人物动作、场景氛围与生活情境自然接话。聚焦画面真实生活感与第一反应，严禁生硬复读标题或话题标签。'
-  const mediaText = `[当前消息] ${current || '[视频]'}\n媒体捕获状态：${mediaCaptureSummary({ ...media, frames })}\n${analysis ? `视频理解结果：${analysis}\n` : ''}${publicInfoText}${audioTranscript}${commentText}${lowInfoNotice}${frameLabelsLine}[画面说明] ${frameNote}`
+        : '以下是正片关键帧（真实解码画面）。请结合真实画面人物动作、场景氛围与生活情境自然接话。聚焦画面真实生活感与第一反应，严禁复述标题、话题标签或作者名。'
+  const mediaText = `[当前消息] ${current || '[视频]'}\n媒体捕获状态：${mediaCaptureSummary({ ...media, frames })}\n${analysis ? `视频理解结果：${analysis}\n` : ''}${audioTranscript}${commentText}${lowInfoNotice}${frameLabelsLine}[画面说明] ${frameNote}`
   const recentSource = isPublicComment
     ? []
     : buildMemorySlidingWindow(history, { maxMessages: hasMediaContext ? 6 : 10, maxChars: 2500 }).windowMessages
@@ -1376,7 +1412,7 @@ function buildChatMessages(contact, incoming, media, mediaAnalysis = '', skills 
     : (hasMediaContext ? mediaText : current)
   const memoryBlock = isPublicComment ? '' : (options?.memoryBlock ?? contact?._memoryBlock ?? '')
   return [
-    { role: 'system', content: buildChatPrompt(contact, current, skills, { media, mediaAnalysis: analysis, memoryBlock, isPublicComment, now: options?.now, disableJoke: options?.disableJoke, hardSignals: options?.hardSignals, emotionState: options?.emotionState, enablePiggyback: options?.enablePiggyback, moodLow: Boolean(options?.moodLow), pilotTopicWarmth: options?.pilotTopicWarmth || null }) },
+    { role: 'system', content: buildChatPrompt(contact, current, skills, { media: media ? { ...media, commentGrade: inferredCommentGrade } : media, mediaAnalysis: analysis, memoryBlock, isPublicComment, now: options?.now, disableJoke: options?.disableJoke, hardSignals: options?.hardSignals, emotionState: options?.emotionState, enablePiggyback: options?.enablePiggyback, moodLow: Boolean(options?.moodLow), pilotTopicWarmth: options?.pilotTopicWarmth || null, recentMediaStarts: options?.recentMediaStarts, hasMedia: hasMediaContext }) },
     ...recent,
     { role: 'user', content },
   ]
@@ -1677,9 +1713,11 @@ function isMetadataOnlyMediaSummary(input, extra = {}) {
   const frames = isObj && Array.isArray(input.frames) ? input.frames : (Array.isArray(extra?.frames) ? extra.frames : [])
   const audioTranscript = String((isObj ? input.audioTranscript : extra?.audioTranscript) || '').trim()
   const comments = isObj && Array.isArray(input.comments) ? input.comments : (Array.isArray(extra?.comments) ? extra.comments : [])
+  const explicitGrade = isObj ? (input.commentGrade ?? extra?.commentGrade) : extra?.commentGrade
 
   if (frames.length > 0 || countEffectiveAsrChars(audioTranscript) >= 5) return false
-  if (comments.some((c) => !isLowInfoComment(typeof c === 'string' ? c : (c?.text || '')))) return false
+  const commentGrade = explicitGrade || gradeCommentSignals(comments).grade
+  if (commentGrade === 'weak' || commentGrade === 'strong') return false
 
   const body = rawSummary.replace(/^视频内容与氛围[：:]\s*/, '').trim()
   if (body && /(?:口播[：:]|【内容类型】|【时间线概括】|【可确认的关键细节】)/.test(body)) return false
@@ -1694,12 +1732,9 @@ function isMetadataOnlyMediaSummary(input, extra = {}) {
   const isTitleDescOnlyShape = /^(?:标题[：:][^；;\n]*(?:[；;,，]\s*文案[：:][^；;\n]*)?|文案[：:][^；;\n]*)$/.test(combinedMeta)
 
   if (hasBoilerplate) {
-    // 平台自动填充样板（如「冰岛在抖音记录美好生活20261211；文案：冰岛于20261211发布在抖音，已经收获了35个喜欢」）：
-    // 剥离样板后若无充裕实质内容，或仅为短作者/模板残留（<=6 汉字），即判定为纯元数据
     const remainder = stripDouyinMetadataBoilerplate(combinedMeta)
     const zhRem = (remainder.match(/[\u4e00-\u9fa5]/g) || []).length
     if (isTitleDescOnlyShape || zhRem <= 6) return true
-    // 若标题只是重复「作者名」，仍为纯元数据
     const authorMatch = combinedMeta.match(/([^\s；;，,-]{1,16})\s*于\s*20\d{6}\s*发布在抖音/)
     if (authorMatch) {
       const author = authorMatch[1].trim()
@@ -1708,11 +1743,8 @@ function isMetadataOnlyMediaSummary(input, extra = {}) {
     }
   }
 
-  if (isTitleDescOnlyShape && !rawSummary) {
-    // 未走 summarizeComments 的纯 title/desc 拼接：仅在无任何实质中文内容（<2 汉字）时判纯元数据，避免误伤 '0-8惨败' 等真实标题
-    const remainder = stripDouyinMetadataBoilerplate(combinedMeta)
-    if ((remainder.match(/[\u4e00-\u9fa5]/g) || []).length < 2 && hasBoilerplate) return true
-  }
+  // E3：评论等级为 none 时不豁免，标题-only（无画面、无口播、无有效评论）即判无内容纯元数据
+  if (isTitleDescOnlyShape) return true
 
   return false
 }
@@ -1741,6 +1773,129 @@ function hasMetadataOnlyContentFabrication(replyText, mediaOrMeta = {}) {
     }
   }
   return { fabricated: false, reason: '' }
+}
+
+// ---- v1.3.4 媒体回复出站护栏（E1）+ 2 轮无信号诚实兜底（D）----
+const MEDIA_CLICHE_BLACKLIST = ['看乐了', '看愣了', '我也刷到了', '笑死', '绝了', '这谁顶得住', '先收着', '明天看']
+const MEDIA_SELF_FABRICATION_RE = /(?:我也刷到(?:过|了)?|我刷到过|我看过这个|之前(?:也)?刷到(?:过)?|以前刷到过|先收着.*?(?:明天|晚点|回头|改天|有空|细).*?看|明天再看|晚点再看|回头再看|先码住.*?(?:明天|晚点|回头)看)/
+const HONEST_NO_SIGNAL_FALLBACKS = [
+  '这条没加载出来，里面讲啥了呀？',
+  '这边打不开看不了，说的是啥呀？',
+  '这条我这边没刷出来，讲了啥呀？',
+]
+
+function stripReplyPunctuation(text = '') {
+  return stripAiPrefix(String(text || '')).replace(/[\s\p{P}\p{S}]+/gu, '').trim()
+}
+
+function extractSingleTitleCore(raw = '') {
+  let s = stripDouyinMetadataBoilerplate(String(raw || ''))
+    .replace(/\s*[-|｜·]\s*(?:抖音|Douyin).*$/i, '')
+    .trim()
+  const withoutTags = s.replace(/#[^\s#]+/g, ' ').replace(/\s+/g, ' ').trim()
+  const coreCandidate = stripReplyPunctuation(withoutTags)
+  if (coreCandidate.length >= 4) return coreCandidate
+  return stripReplyPunctuation(s.replace(/#/g, ''))
+}
+
+function extractMediaTitleCores(title = '', description = '') {
+  const cores = []
+  const tCore = extractSingleTitleCore(title)
+  if (tCore.length >= 4) cores.push(tCore)
+  const dCore = extractSingleTitleCore(description)
+  if (dCore.length >= 4 && !cores.includes(dCore)) cores.push(dCore)
+  return cores
+}
+
+function findSharedSubstring(a = '', b = '', minLen = 4) {
+  const x = String(a || '')
+  const y = String(b || '')
+  const xl = x.toLowerCase()
+  const yl = y.toLowerCase()
+  for (let len = Math.min(x.length, y.length); len >= minLen; len -= 1) {
+    for (let start = 0; start + len <= x.length; start += 1) {
+      const sub = xl.slice(start, start + len)
+      if (yl.includes(sub)) return x.slice(start, start + len)
+    }
+  }
+  return ''
+}
+
+function char2GramJaccard(a = '', b = '') {
+  const sa = stripReplyPunctuation(a).toLowerCase()
+  const sb = stripReplyPunctuation(b).toLowerCase()
+  const ca = [...sa]
+  const cb = [...sb]
+  if (ca.length < 2 || cb.length < 2) return 0
+  const setA = new Set()
+  const setB = new Set()
+  for (let i = 0; i <= ca.length - 2; i += 1) setA.add(ca[i] + ca[i + 1])
+  for (let i = 0; i <= cb.length - 2; i += 1) setB.add(cb[i] + cb[i + 1])
+  let inter = 0
+  for (const g of setA) if (setB.has(g)) inter += 1
+  const union = setA.size + setB.size - inter
+  return union > 0 ? inter / union : 0
+}
+
+function checkMediaReplyGuardrails(replyText, {
+  media = {},
+  hasVideoUnderstanding = false,
+  recentReplies = [],
+  blacklist = MEDIA_CLICHE_BLACKLIST,
+} = {}) {
+  const text = stripAiPrefix(String(replyText || '')).trim()
+  if (!text) return { blocked: false, reason: '', hit: '' }
+
+  const selfFabMatch = text.match(MEDIA_SELF_FABRICATION_RE)
+  if (selfFabMatch) {
+    return { blocked: true, reason: 'media_self_fabrication', hit: selfFabMatch[0] }
+  }
+
+  const normReply = stripReplyPunctuation(text)
+  const minShared = hasVideoUnderstanding ? 6 : 4
+  const cores = extractMediaTitleCores(media?.videoPageTitle || media?.title || '', media?.videoPageDescription || media?.description || '')
+  for (const core of cores) {
+    if (normReply.length >= minShared && core.length >= minShared) {
+      const hitSub = findSharedSubstring(normReply, core, minShared)
+      if (hitSub) {
+        return {
+          blocked: true,
+          reason: hasVideoUnderstanding ? 'media_title_parroting' : 'media_title_parroting_no_visual',
+          hit: hitSub,
+        }
+      }
+    }
+  }
+
+  for (const word of (Array.isArray(blacklist) ? blacklist : MEDIA_CLICHE_BLACKLIST)) {
+    if (word && text.includes(word)) {
+      return { blocked: true, reason: 'media_cliche_blacklist', hit: word }
+    }
+  }
+
+  const recents = (Array.isArray(recentReplies) ? recentReplies : []).slice(-8)
+  for (const prevRaw of recents) {
+    const prevNorm = stripReplyPunctuation(prevRaw)
+    if (!prevNorm) continue
+    if (normReply.length >= 4 && prevNorm.length >= 4 && normReply.slice(0, 4) === prevNorm.slice(0, 4)) {
+      return { blocked: true, reason: 'media_near_duplicate_prefix4', hit: normReply.slice(0, 4) }
+    }
+    if (char2GramJaccard(normReply, prevNorm) >= 0.55) {
+      return { blocked: true, reason: 'media_near_duplicate_jaccard', hit: String(prevRaw).slice(0, 24) }
+    }
+  }
+
+  return { blocked: false, reason: '', hit: '' }
+}
+
+function pickHonestNoSignalFallback(contactName = '', nowMs = Date.now(), fallbackCount = 0) {
+  let hash = 0
+  for (const ch of String(contactName || 'contact')) {
+    hash = ((hash * 31) + ch.charCodeAt(0)) | 0
+  }
+  const hourSlot = Math.floor((Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now()) / (60 * 60 * 1000))
+  const idx = Math.abs(hash + hourSlot + Number(fallbackCount || 0)) % HONEST_NO_SIGNAL_FALLBACKS.length
+  return HONEST_NO_SIGNAL_FALLBACKS[idx]
 }
 
 // ---- v1.3.3 长期记忆 facts 污染分类、存量清理与同义合并 ----
@@ -2531,6 +2686,131 @@ class AiService {
     this.workCache = new WorkCacheStore({ storage, cacheFile: workCacheFile })
     this.pricing = loadPricingConfig(pricingPath)
     this._sparkAnchorLedgerByName = new Map()
+    this._mediaNoSignalLedgerByName = new Map()
+    this._mediaReplyHistoryByName = new Map()
+  }
+
+  _normalizeMediaNoSignalLedger(raw = {}) {
+    const src = raw && typeof raw === 'object' ? raw : {}
+    return {
+      consecutiveNoSignal: Math.max(0, Math.floor(Number(src.consecutiveNoSignal || 0) || 0)),
+      cooldownMediaRemaining: Math.max(0, Math.floor(Number(src.cooldownMediaRemaining || 0) || 0)),
+      cooldownUntilMs: Number.isFinite(Number(src.cooldownUntilMs)) ? Math.max(0, Number(src.cooldownUntilMs)) : 0,
+      fallbackCount: Math.max(0, Math.floor(Number(src.fallbackCount || 0) || 0)),
+      lastUpdatedAt: String(src.lastUpdatedAt || ''),
+    }
+  }
+
+  readMediaNoSignalLedger(contact) {
+    const contactName = String(contact?.name || '').trim()
+    const current = this.storage?.get?.() || {}
+    const storedContact = contactName
+      ? (Array.isArray(current.contacts) ? current.contacts : []).find((c) => String(c?.name || '').trim() === contactName)
+      : null
+    const fromMem = contactName ? this._mediaNoSignalLedgerByName.get(contactName) : null
+    const fromStored = storedContact?.learning?.mediaNoSignalLedger
+    const fromContact = contact?.learning?.mediaNoSignalLedger
+    const candidates = [fromMem, fromStored, fromContact]
+      .filter((x) => x && typeof x === 'object')
+      .map((x) => this._normalizeMediaNoSignalLedger(x))
+    if (!candidates.length) return this._normalizeMediaNoSignalLedger({})
+    candidates.sort((a, b) => {
+      const ta = a.lastUpdatedAt ? new Date(a.lastUpdatedAt).getTime() : 0
+      const tb = b.lastUpdatedAt ? new Date(b.lastUpdatedAt).getTime() : 0
+      return tb - ta
+    })
+    return candidates[0]
+  }
+
+  writeMediaNoSignalLedger(contact, nextLedger) {
+    const contactName = String(contact?.name || '').trim()
+    const normalized = this._normalizeMediaNoSignalLedger(nextLedger)
+    if (contactName) this._mediaNoSignalLedgerByName.set(contactName, normalized)
+    if (contact?.learning && typeof contact.learning === 'object') {
+      contact.learning.mediaNoSignalLedger = normalized
+    }
+    if (!contactName || !this.storage?.get || !this.storage?.update) return normalized
+    try {
+      const current = this.storage.get() || {}
+      const contacts = Array.isArray(current.contacts) ? current.contacts : []
+      if (contacts.some((c) => String(c?.name || '').trim() === contactName)) {
+        const nextContacts = contacts.map((c) => (
+          String(c?.name || '').trim() === contactName
+            ? { ...c, learning: { ...(c.learning || {}), mediaNoSignalLedger: normalized } }
+            : c
+        ))
+        this.storage.update({ contacts: nextContacts })
+      }
+    } catch { /* 写回失败不阻塞主流程 */ }
+    return normalized
+  }
+
+  readRecentMediaReplies(contact, limit = 8) {
+    const contactName = String(contact?.name || '').trim()
+    const current = this.storage?.get?.() || {}
+    const storedContact = contactName
+      ? (Array.isArray(current.contacts) ? current.contacts : []).find((c) => String(c?.name || '').trim() === contactName)
+      : null
+    const rawLists = [
+      ...(Array.isArray(storedContact?.learning?.mediaReplyHistory) ? storedContact.learning.mediaReplyHistory : []),
+      ...(Array.isArray(contact?.learning?.mediaReplyHistory) ? contact.learning.mediaReplyHistory : []),
+      ...(contactName ? (this._mediaReplyHistoryByName.get(contactName) || []) : []),
+    ]
+    const mediaTexts = []
+    for (const item of rawLists) {
+      const t = stripAiPrefix(typeof item === 'string' ? item : String(item?.text || '')).trim()
+      if (t && !mediaTexts.includes(t)) mediaTexts.push(t)
+    }
+    const recentMedia = mediaTexts.slice(-limit)
+    if (recentMedia.length >= limit) return recentMedia
+    const msgFallback = realChatTexts(
+      Array.isArray(contact?.learning?.messages) && contact.learning.messages.length
+        ? contact.learning.messages
+        : (storedContact?.learning?.messages || []),
+      'me',
+      limit,
+    )
+    const combined = [...recentMedia]
+    for (const m of msgFallback) {
+      if (combined.length >= limit) break
+      if (m && !combined.includes(m)) combined.push(m)
+    }
+    return combined.slice(-limit)
+  }
+
+  recordMediaReplyHistory(contact, replyText, nowMs = Date.now()) {
+    const contactName = String(contact?.name || '').trim()
+    const clean = stripAiPrefix(String(replyText || '')).trim()
+    if (!contactName || !clean) return
+    const existing = this._mediaReplyHistoryByName.get(contactName) || []
+    const current = this.storage?.get?.() || {}
+    const storedContact = (Array.isArray(current.contacts) ? current.contacts : []).find((c) => String(c?.name || '').trim() === contactName)
+    const merged = [
+      ...(Array.isArray(storedContact?.learning?.mediaReplyHistory) ? storedContact.learning.mediaReplyHistory : []),
+      ...(Array.isArray(contact?.learning?.mediaReplyHistory) ? contact.learning.mediaReplyHistory : []),
+      ...existing,
+    ]
+      .map((item) => (typeof item === 'string' ? { text: item, at: '' } : item))
+      .filter((item) => item && item.text)
+    if (!merged.some((item) => item.text === clean)) {
+      merged.push({ text: clean.slice(0, 120), at: new Date(nowMs).toISOString() })
+    }
+    const capped = merged.slice(-10)
+    this._mediaReplyHistoryByName.set(contactName, capped)
+    if (contact?.learning && typeof contact.learning === 'object') {
+      contact.learning.mediaReplyHistory = capped
+    }
+    try {
+      const contacts = Array.isArray(current.contacts) ? current.contacts : []
+      if (contacts.some((c) => String(c?.name || '').trim() === contactName)) {
+        const nextContacts = contacts.map((c) => (
+          String(c?.name || '').trim() === contactName
+            ? { ...c, learning: { ...(c.learning || {}), mediaReplyHistory: capped } }
+            : c
+        ))
+        this.storage.update({ contacts: nextContacts })
+      }
+    } catch { /* 写回失败不阻塞 */ }
   }
 
   getContactMemory(contact, options) {
@@ -2757,41 +3037,31 @@ class AiService {
     return { text: cleanGeneratedText(choiceText(out, 600), 600), model: provider.model, provider: provider.name, aiLabel: aiLabel(provider), finishReason: out?.choices?.[0]?.finish_reason, usage }
   }
 
-  async summarizeComments(comments = [], { title = '', description = '' } = {}) {
+  async summarizeComments(comments = [], _options = {}) {
     const list = (Array.isArray(comments) ? comments : [])
-      .map((item) => String(item || '').replace(/\s+/g, ' ').trim())
+      .map((item) => String(typeof item === 'string' ? item : (item?.text || '')).replace(/\s+/g, ' ').trim())
       .filter((item) => item && !isLowInfoComment(item))
       .slice(0, 15) // 最多取 15 条高赞神评做氛围归纳，节省输入 Token
-    const cleanTitle = String(title || '').replace(/\s+/g, ' ').trim().slice(0, 120)
-    const cleanDesc = String(description || '').replace(/\s+/g, ' ').trim().slice(0, 200)
-    if (!list.length && !cleanTitle && !cleanDesc) return { text: '', usage: null }
-    if (!list.length && (cleanTitle || cleanDesc)) {
-      return { text: `标题：${cleanTitle}${cleanDesc ? `，文案：${cleanDesc}` : ''}`, usage: null }
-    }
-    if (list.length <= 2 && !cleanTitle && !cleanDesc) return { text: list.join('；'), usage: null }
+    if (!list.length) return { text: '', usage: null }
+    if (list.length <= 2) return { text: list.join('；'), usage: null }
     const transcript = list.map((item, index) => `${index + 1}. ${item.slice(0, 45)}`).join('\n')
-    const userContent = [
-      cleanTitle ? `视频标题：${cleanTitle}` : '视频标题：无',
-      cleanDesc ? `视频文案/描述：${cleanDesc}` : '',
-      `观众热评（仅供参考氛围）：\n${transcript}`,
-    ].filter(Boolean).join('\n')
+    const userContent = `观众反馈（仅作情绪与讨论重点参考）：\n${transcript}`
 
     try {
       const result = await this.inquiryCompletion([
         {
           role: 'system',
           content: `<role>
-你根据抖音作品的标题、文案以及观众反馈，用 1 到 2 句中文极短概括这个视频在讲什么、整体情绪基调（如搞笑、吐槽、心酸、激动、遗憾等）。
+你只根据观众反馈，用 1 到 2 句中文极短概括大家讨论的重点和整体情绪基调（如搞笑、吐槽、心酸、激动、遗憾等）。
 </role>
 
 <fact_guardrails>
-1. 必须以【视频标题】和【视频文案】为第一事实依据！
-2. 观众热评仅反映大家在聊什么梗或情绪反应，绝不能脱离标题文案去凭空脑补、捏造完全不存在的严重事故、触电、伤亡或离奇剧情！
-3. 若标题/文案与评论不一致，以标题文案为准；若评论戏谑夸张，仅归纳为“大家在调侃/玩梗...”，绝不当作真实发生的安全事故或灾难。
+1. 观众反馈只反映大家在聊什么梗或情绪反应，绝不能把观众的猜测、玩梗或脑补当作画面里真实发生的安全事故、伤亡、私事或具体剧情事实！
+2. 不得以任何标题或作者名作为依据，只归纳真实存在的讨论点与情绪氛围。
 </fact_guardrails>
 
 <output_format>
-绝不出现“评论”、“网友”、“热评”、“观众”等词，直接描述作品的大致主题和氛围，控制在 60 字以内纯文本。
+绝不出现“评论”、“网友”、“热评”、“观众”等词，直接描述大致情绪与讨论焦点，控制在 60 字以内纯文本。
 </output_format>`,
         },
         { role: 'user', content: userContent },
@@ -3302,8 +3572,7 @@ class AiService {
     // 6) 调用分析位（固定 gemini-3.8-flash，M4 零视觉调用）
     if (route.tier !== TIERS.M4_TEXT_ONLY && !usedNativeVideo && finalFrames.length && providers.some((p) => isVisionCapable(p))) {
       const asrContextLine = asrResult.text ? `本地 ASR 口播原文：${asrResult.text}` : ''
-      const titleDescLine = [title ? `作品标题：${title}` : '', description ? `作品文案：${description}` : ''].filter(Boolean).join('；')
-      const extraPrompt = [titleDescLine, asrContextLine].filter(Boolean).join('\n')
+      const extraPrompt = asrContextLine
       const flashRes = await this.analyzeMediaFrames({
         contact: contact || {},
         incoming,
@@ -3314,8 +3583,6 @@ class AiService {
           frames: finalFrames,
           frameLabels: finalLabels,
           audioTranscript: asrResult.text || '',
-          videoPageTitle: title,
-          videoPageDescription: description,
           captureSource: isImagePost ? 'aweme_images_data' : 'ffmpeg_tier_frames',
         },
         providers,
@@ -3337,11 +3604,7 @@ class AiService {
           : 0)).toFixed(8))
       }
     } else if (route.tier === TIERS.M4_TEXT_ONLY) {
-      analysisText = [
-        title ? `标题：${title}` : '',
-        description ? `文案：${description}` : '',
-        asrResult.text ? `口播：${asrResult.text}` : '',
-      ].filter(Boolean).join('；')
+      analysisText = asrResult.text ? `口播：${asrResult.text}` : ''
     }
 
     // 7) 全面模式独有：仅当 flash 分析自报不确定/低置信时 → 按需升格 gemini-4-hydrogen 纠偏（给足输出 token 上限）
@@ -3356,7 +3619,7 @@ class AiService {
       && route.tier !== TIERS.M_ABORT_INSUFFICIENT
       && confCheck.needsEscalation
     )
-    if (shouldEscalate && (finalFrames.length || asrResult.text || title || description)) {
+    if (shouldEscalate && (finalFrames.length || asrResult.text)) {
       const hydrogenProvider = providers.find((p) => p.model === escalationModel)
       if (hydrogenProvider) {
         const cfgEscTokens = Number(this.pricing?.models?.[escalationModel]?.escalationMaxOutputTokens || 8192)
@@ -3503,6 +3766,39 @@ class AiService {
     })
 
     const rawMediaObj = videoFrames && typeof videoFrames === 'object' && !Array.isArray(videoFrames) ? videoFrames : null
+    const hasMediaInput = Boolean(
+      (Array.isArray(videoFrames) && videoFrames.length > 0)
+      || (rawMediaObj && (
+        rawMediaObj.mediaKind
+        || rawMediaObj.detectedVideo
+        || (Array.isArray(rawMediaObj.frames) && rawMediaObj.frames.length)
+        || (Array.isArray(rawMediaObj.images) && rawMediaObj.images.length)
+        || (Array.isArray(rawMediaObj.videoComments) && rawMediaObj.videoComments.length)
+        || (Array.isArray(rawMediaObj.comments) && rawMediaObj.comments.length)
+        || (Array.isArray(rawMediaObj.structuredComments) && rawMediaObj.structuredComments.length)
+        || rawMediaObj.videoPageTitle
+        || rawMediaObj.videoPageDescription
+        || rawMediaObj.audioTranscript
+        || rawMediaObj.shareUrl
+        || rawMediaObj.awemeId
+        || rawMediaObj.workKey
+        || rawMediaObj.videoPath
+        || rawMediaObj.durationSec > 0
+      )),
+    )
+
+    // 对方发来纯文字消息时，清零连续无信号跳过计数（文字转场清零）
+    if (!publicComment && !hasMediaInput && contact?.name) {
+      const curLedger = this.readMediaNoSignalLedger(contact)
+      if (curLedger.consecutiveNoSignal > 0) {
+        this.writeMediaNoSignalLedger(contact, {
+          ...curLedger,
+          consecutiveNoSignal: 0,
+          lastUpdatedAt: new Date(nowMs).toISOString(),
+        })
+      }
+    }
+
     const useWorkPipeline = Boolean(
       rawMediaObj && (
         rawMediaObj.videoPath
@@ -3550,29 +3846,6 @@ class AiService {
         usageTracker.completion += (workResult.tokens.completion || 0)
         usageTracker.total += (workResult.tokens.total || 0)
       }
-      if (workResult.aborted) {
-        return {
-          ok: true,
-          text: '',
-          text2: '',
-          labeledText: '',
-          skipped: true,
-          aborted: true,
-          tier: workResult.tier,
-          reason: workResult.reason,
-          effectiveMode: modeConfig.mode,
-          modeSource: modeConfig.source,
-          modeResolvedBy: modeConfig.resolvedBy,
-          tierCap: modeConfig.tierCap,
-          modeConfig,
-          model: '',
-          provider: '',
-          aiLabel: '',
-          showAiModelLabel,
-          elapsedMs: Date.now() - started,
-          tokens: usageTracker,
-        }
-      }
     }
 
     const mediaInput = workResult
@@ -3590,8 +3863,240 @@ class AiService {
     const capturedFrames = modeConfig.tierCap === 'M4' && !workResult?.cacheHitCore ? [] : media.frames
     const visionAvailable = configuredProviders.some((item) => isVisionCapable(item))
     const frames = capturedFrames.length && visionAvailable ? capturedFrames : []
-    const hasMediaContext = Boolean(media.mediaKind || media.detectedVideo || frames.length || media.audioTranscript || media.videoPageTitle || media.videoPageDescription || media.videoComments.length || workResult?.analysisText)
+    const rawCommentsForGrade = (rawMediaObj?.structuredComments?.length ? rawMediaObj.structuredComments : null)
+      || (Array.isArray(mediaInput?.structuredComments) && mediaInput.structuredComments.length ? mediaInput.structuredComments : null)
+      || media.videoComments
+    const commentGradeInfo = hasMediaInput
+      ? gradeCommentSignals(rawCommentsForGrade, {
+          consensusResult: workResult?.consensus || media.consensus || null,
+          arbitration: workResult?.arbitration || media.arbitration || null,
+        })
+      : { grade: 'none', reason: 'not_media', summary: '', validCount: 0 }
+    const hasVideoUnderstanding = Boolean(
+      frames.length > 0
+      || countEffectiveAsrChars(media.audioTranscript) >= 5
+      || (workResult && !workResult.aborted && (workResult.usedNativeVideo || workResult.cacheHitCore) && String(workResult.analysisText || '').trim()),
+    )
+    const hasCommentSignal = Boolean(hasMediaInput && (commentGradeInfo.grade === 'strong' || commentGradeInfo.grade === 'weak'))
+    const mediaSignal = (hasVideoUnderstanding && hasCommentSignal)
+      ? 'both'
+      : hasVideoUnderstanding
+        ? 'video'
+        : hasCommentSignal
+          ? 'comment'
+          : 'none'
+    const hasMediaContext = Boolean(hasMediaInput || media.mediaKind || media.detectedVideo || frames.length || media.audioTranscript || media.videoComments.length || workResult?.analysisText)
     if (capturedFrames.length && !frames.length && !media.audioTranscript && !hasMediaContext) throw new Error('已收到图片或视频画面，但没有配置支持视觉识别的模型')
+
+    // D：视频理解空（无帧无口播）且评论等级 = none → 默认静默跳过；连续满 2 轮发 1 次诚实短回兜底并进入 5 轮/24h 冷却
+    if (hasMediaInput && !hasVideoUnderstanding && commentGradeInfo.grade === 'none') {
+      const noSigReason = workResult?.reason || commentGradeInfo.reason || 'no_video_no_comment'
+      if (publicComment || !contact?.name) {
+        this.storage.addLog?.({
+          type: 'media_no_signal_skipped',
+          message: `${contact?.name || '公开评论'} 媒体无可用视觉/口播/评论信号，已静默跳过`,
+          detail: { name: contact?.name || '', reason: noSigReason, commentGrade: 'none', mediaSignal: 'none', videoFrames: 0 },
+        })
+        return {
+          ok: true,
+          text: '',
+          text2: '',
+          labeledText: '',
+          skipped: true,
+          noSignalSkipped: true,
+          aborted: Boolean(workResult?.aborted),
+          tier: workResult?.tier || '',
+          reason: noSigReason,
+          commentGrade: 'none',
+          mediaSignal: 'none',
+          guardRegenerated: false,
+          effectiveMode: modeConfig.mode,
+          modeSource: modeConfig.source,
+          modeResolvedBy: modeConfig.resolvedBy,
+          tierCap: modeConfig.tierCap,
+          modeConfig,
+          model: '',
+          provider: '',
+          aiLabel: '',
+          showAiModelLabel,
+          elapsedMs: Date.now() - started,
+          tokens: usageTracker,
+        }
+      }
+
+      let ledger = this.readMediaNoSignalLedger(contact)
+      const ledgerUpdatedMs = ledger.lastUpdatedAt ? new Date(ledger.lastUpdatedAt).getTime() : 0
+      const hasInterveningText = (Array.isArray(contact?.learning?.messages) ? contact.learning.messages : []).some((m) => {
+        if (m?.role !== 'contact' || m?.isMediaCard || isMediaPlaceholder(m?.text || '')) return false
+        const tMs = m?.at ? new Date(m.at).getTime() : 0
+        return Number.isFinite(tMs) && tMs > ledgerUpdatedMs && tMs <= nowMs
+      })
+      if (hasInterveningText && ledger.consecutiveNoSignal > 0) {
+        ledger = { ...ledger, consecutiveNoSignal: 0 }
+      }
+      const inCooldown = ledger.cooldownMediaRemaining > 0 || (ledger.cooldownUntilMs > 0 && nowMs < ledger.cooldownUntilMs)
+      if (inCooldown) {
+        const nextLedger = this.writeMediaNoSignalLedger(contact, {
+          ...ledger,
+          consecutiveNoSignal: 0,
+          cooldownMediaRemaining: Math.max(0, ledger.cooldownMediaRemaining - 1),
+          lastUpdatedAt: new Date(nowMs).toISOString(),
+        })
+        this.storage.addLog?.({
+          type: 'media_no_signal_skipped',
+          message: `${contact.name} 处于无信号兜底冷却期，已静默跳过`,
+          detail: {
+            name: contact.name,
+            reason: 'no_signal_cooldown',
+            cooldownMediaRemaining: nextLedger.cooldownMediaRemaining,
+            cooldownUntilMs: nextLedger.cooldownUntilMs,
+            commentGrade: 'none',
+            mediaSignal: 'none',
+            videoFrames: 0,
+          },
+        })
+        return {
+          ok: true,
+          text: '',
+          text2: '',
+          labeledText: '',
+          skipped: true,
+          noSignalSkipped: true,
+          aborted: Boolean(workResult?.aborted),
+          tier: workResult?.tier || '',
+          reason: 'no_signal_cooldown',
+          commentGrade: 'none',
+          mediaSignal: 'none',
+          guardRegenerated: false,
+          effectiveMode: modeConfig.mode,
+          modeSource: modeConfig.source,
+          modeResolvedBy: modeConfig.resolvedBy,
+          tierCap: modeConfig.tierCap,
+          modeConfig,
+          model: '',
+          provider: '',
+          aiLabel: '',
+          showAiModelLabel,
+          elapsedMs: Date.now() - started,
+          tokens: usageTracker,
+        }
+      }
+
+      const nextCount = ledger.consecutiveNoSignal + 1
+      if (nextCount < 2) {
+        this.writeMediaNoSignalLedger(contact, {
+          ...ledger,
+          consecutiveNoSignal: nextCount,
+          lastUpdatedAt: new Date(nowMs).toISOString(),
+        })
+        this.storage.addLog?.({
+          type: 'media_no_signal_skipped',
+          message: `${contact.name} 媒体无视觉/口播/有效评论信号（第 ${nextCount} 轮），已静默跳过`,
+          detail: {
+            name: contact.name,
+            reason: noSigReason,
+            consecutiveNoSignal: nextCount,
+            commentGrade: 'none',
+            mediaSignal: 'none',
+            videoFrames: 0,
+          },
+        })
+        return {
+          ok: true,
+          text: '',
+          text2: '',
+          labeledText: '',
+          skipped: true,
+          noSignalSkipped: true,
+          aborted: Boolean(workResult?.aborted),
+          tier: workResult?.tier || '',
+          reason: noSigReason,
+          commentGrade: 'none',
+          mediaSignal: 'none',
+          guardRegenerated: false,
+          effectiveMode: modeConfig.mode,
+          modeSource: modeConfig.source,
+          modeResolvedBy: modeConfig.resolvedBy,
+          tierCap: modeConfig.tierCap,
+          modeConfig,
+          model: '',
+          provider: '',
+          aiLabel: '',
+          showAiModelLabel,
+          elapsedMs: Date.now() - started,
+          tokens: usageTracker,
+        }
+      }
+
+      const fallbackText = pickHonestNoSignalFallback(contact.name, nowMs, ledger.fallbackCount)
+      const fallbackProvider = this.providerPool(configuredProviders).find((p) => !isWeakTextModel(p)) || configuredProviders[0] || { model: '', name: '' }
+      const fallbackLabel = fallbackProvider?.model ? aiLabel(fallbackProvider) : ''
+      const nextLedger = this.writeMediaNoSignalLedger(contact, {
+        consecutiveNoSignal: 0,
+        cooldownMediaRemaining: 5,
+        cooldownUntilMs: nowMs + 24 * 60 * 60 * 1000,
+        fallbackCount: ledger.fallbackCount + 1,
+        lastUpdatedAt: new Date(nowMs).toISOString(),
+      })
+      this.storage.addLog?.({
+        type: 'media_no_signal_fallback',
+        message: `${contact.name} 连续 2 轮媒体无信号，触发 1 次诚实短回兜底并进入冷却`,
+        detail: {
+          name: contact.name,
+          text: fallbackText,
+          reason: noSigReason,
+          cooldownMediaRemaining: nextLedger.cooldownMediaRemaining,
+          cooldownUntilMs: nextLedger.cooldownUntilMs,
+        },
+      })
+      this.storage.addLog?.({
+        type: 'ai_draft',
+        message: `已为 ${contact.name} 生成无信号诚实兜底回复`,
+        detail: {
+          elapsedMs: Date.now() - started,
+          tokens: usageTracker,
+          video: true,
+          videoFrames: 0,
+          mediaTier: workResult?.tier || TIERS.M_ABORT_INSUFFICIENT,
+          cacheHitCore: false,
+          consensusEnabled: false,
+          commentGrade: 'none',
+          mediaSignal: 'none',
+          guardRegenerated: false,
+          honestNoSignalFallback: true,
+          mediaAnalysis: '',
+          model: fallbackProvider?.model || '',
+          provider: fallbackProvider?.name || '',
+          effectiveMode: modeConfig.mode,
+          modeSource: modeConfig.source,
+          modeResolvedBy: modeConfig.resolvedBy,
+          tierCap: modeConfig.tierCap,
+          budgetLevel: modeConfig.budgetLevel,
+        },
+      })
+      return {
+        ok: true,
+        text: fallbackText,
+        text2: '',
+        labeledText: (showAiModelLabel && fallbackProvider?.model) ? labelAiReply(fallbackText, fallbackProvider) : fallbackText,
+        honestNoSignalFallback: true,
+        commentGrade: 'none',
+        mediaSignal: 'none',
+        guardRegenerated: false,
+        mediaTier: workResult?.tier || TIERS.M_ABORT_INSUFFICIENT,
+        model: fallbackProvider?.model || '',
+        provider: fallbackProvider?.name || '',
+        aiLabel: fallbackLabel,
+        showAiModelLabel,
+        effectiveMode: modeConfig.mode,
+        modeSource: modeConfig.source,
+        modeResolvedBy: modeConfig.resolvedBy,
+        tierCap: modeConfig.tierCap,
+        modeConfig,
+        elapsedMs: Date.now() - started,
+        tokens: usageTracker,
+      }
+    }
     const hardSignals = !publicComment
       ? detectHardSignals({ incoming, messages: contact?.learning?.messages, learning: contact?.learning, incomingMeta, now: nowMs })
       : { hit: false, signals: [], rapidFollowup: false, lengthDrop: false, negativeWord: false, redlineWord: false }
@@ -3810,13 +4315,10 @@ class AiService {
       })
       if (mediaAnalysis?.usage) recordUsage(mediaAnalysis)
     }
-    // 无画面分析但抓到了评论或标题：浓缩成"视频内容与氛围"
-    if (!mediaAnalysis.text && (media.videoComments.length || media.videoPageTitle || media.videoPageDescription)) {
+    // C3：无画面分析但有可用评论（grade !== 'none'）时，浓缩成"视频内容与氛围"（不再用标题/文案）
+    if (!mediaAnalysis.text && media.videoComments.length && commentGradeInfo.grade !== 'none') {
       try {
-        const summaryRes = await this.summarizeComments(media.videoComments, {
-          title: media.videoPageTitle,
-          description: media.videoPageDescription,
-        })
+        const summaryRes = await this.summarizeComments(media.videoComments)
         if (summaryRes?.text) mediaAnalysis = { ...mediaAnalysis, text: `视频内容与氛围：${summaryRes.text}` }
         if (summaryRes?.usage) recordUsage(summaryRes)
       } catch (_) { /* 摘要失败则保持原文评论注入 */ }
@@ -3831,25 +4333,32 @@ class AiService {
           frames,
           audioTranscript: media.audioTranscript || '',
           comments: media.videoComments || [],
+          commentGrade: commentGradeInfo.grade,
         },
       ),
     )
     if (isMetadataOnlyMedia) {
       mediaAnalysis = { ...mediaAnalysis, text: '', topic: '' }
     }
-    // 视频上下文落库：成为后续轮次的一等背景信息（公开评论不落私信记忆；纯元数据不落为视频内容）
-    if (!publicComment && !isMetadataOnlyMedia && hasMediaContext && contact?.name && (mediaAnalysis.text || mediaAnalysis.topic || media.videoPageTitle)) {
-      const summary = mediaAnalysis.text || (media.videoPageTitle ? `分享了视频：${String(media.videoPageTitle).slice(0, 40)}` : '')
-      const topic = mediaAnalysis.topic || (media.videoPageTitle ? `对方分享了视频：${String(media.videoPageTitle).slice(0, 40)}` : '')
-      this.recordMediaContext(contact.name, { summary, topic })
+    // C5：视频上下文落库只记实质理解摘要，删除标题兜底
+    if (!publicComment && !isMetadataOnlyMedia && hasMediaContext && contact?.name && (mediaAnalysis.text || mediaAnalysis.topic)) {
+      const summary = mediaAnalysis.text || ''
+      const topic = mediaAnalysis.topic || ''
+      if (summary || topic) {
+        this.recordMediaContext(contact.name, { summary, topic })
+      }
     }
 
     // 生成阶段帧数与分析阶段对齐（单图模型降帧）
     const usedFrames = Number(mediaAnalysis.usedFrames || 0)
     const genFrames = usedFrames > 0 ? frames.slice(0, usedFrames) : frames
-    const genMedia = isMetadataOnlyMedia
-      ? { ...media, frames: genFrames, videoPageTitle: '', videoPageDescription: '' }
-      : { ...media, frames: genFrames }
+    const genMedia = {
+      ...media,
+      frames: genFrames,
+      commentGrade: commentGradeInfo.grade,
+    }
+    const recentMediaReplies = (!publicComment && contact?.name) ? this.readRecentMediaReplies(contact, 8) : []
+    const recentMediaStarts = [...new Set(recentMediaReplies.map((s) => stripReplyPunctuation(s).slice(0, 6)).filter(Boolean))].slice(-5)
     const promptOpts = {
       memoryBlock,
       isPublicComment: publicComment,
@@ -3860,20 +4369,14 @@ class AiService {
       enablePiggyback: memoryEnabled && Boolean(contact?.name),
       moodLow: moodLowApplied,
       metadataOnly: isMetadataOnlyMedia,
+      hasMedia: hasMediaContext,
+      commentGrade: commentGradeInfo.grade,
+      commentSummary: commentGradeInfo.summary || '',
+      recentMediaStarts,
       ...(pilotCtx ? { pilotTopicWarmth: pilotCtx } : {}),
     }
     const messages = buildChatMessages(contactWithTone, incoming, genMedia, mediaAnalysis.text, config.aiSkills || [], promptOpts)
 
-    let provider
-    let out
-    let lastError
-    let winningPiggy = null
-    // 弱文本模型（llama-3.2 小参数等多模态）不参与文字回复生成——实测其回复经常答非所问
-    // （对方说"你根本没听我说话"，它回"还有一会儿才八点"），且延迟极高（50s+）。
-    // 它们只承担视觉分析。强模型冷却期间宁可让 draft 失败、消息保留几分钟等恢复
-    // （跑批实测弱模型在故障窗口的回答完全是垃圾），也不发一句不连贯的话。
-    // "全部是弱模型"必须按【已配置的全部模型】判断而不是冷却后剩余的池——
-    // 否则强模型一进冷却，弱模型就会被误判为"唯一选择"而顶上（跑批第二轮抓到）。
     const fullPool = this.providerPool(configuredProviders)
     const strongPool = fullPool.filter((p) => !isWeakTextModel(p))
     const configuredStrong = (configuredProviders || []).filter((p) => !isWeakTextModel(p))
@@ -3889,70 +4392,100 @@ class AiService {
       const fallback = choiceText(resp)
       return { rawContent, piggy: { replyText: fallback, delta: null, deltaError: null }, candidateText: fallback }
     }
-    for (const candidate of generationPool) {
-      try {
-        const base = apiBase(candidate.baseUrl)
-        const budget = replyMaxTokens(candidate.model)
-        const candidateMessages = isVisionCapable(candidate)
-          ? messages
-          : buildChatMessages(contactWithTone, incoming, { ...genMedia, frames: [] }, mediaAnalysis.text, config.aiSkills || [], promptOpts)
+
+    let provider
+    let out
+    let lastError
+    let winningPiggy = null
+    let text = ''
+    let text2 = ''
+    let rewritten = false
+    let guardRegenerated = false
+    let firstGuardRejection = null
+
+    for (let guardAttempt = 0; guardAttempt < 2; guardAttempt += 1) {
+      provider = undefined
+      out = undefined
+      lastError = undefined
+      winningPiggy = null
+      const correctionSuffix = firstGuardRejection
+        ? [
+            { role: 'assistant', content: firstGuardRejection.text },
+            {
+              role: 'user',
+              content: `【护栏纠偏再生（仅此1次机会）】上一句被拦截：原因=${firstGuardRejection.reason}${firstGuardRejection.hit ? `，命中禁用词/片段=「${firstGuardRejection.hit}」` : ''}。请彻底换角度重写一条6到18字自然口语短句：严禁复述任何标题、话题标签或作者名；严禁声称自己刷到过/看过或作出“先收着/晚点看/明天看”等假承诺；禁用套话黑名单（看乐了/看愣了/我也刷到了/笑死/绝了/这谁顶得住/先收着/明天看）；禁止复用近期回复开头前4字；若涉及时间线重问已答问题，严禁再追问已答问题。只输出正文：`,
+            },
+          ]
+        : []
+
+      for (const candidate of generationPool) {
         try {
-          out = await this.post(`${base}/chat/completions`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.keyFor(candidate)}` } }, JSON.stringify(chatPayload(candidate, { model: candidate.model, messages: candidateMessages, temperature: 0.85, max_tokens: budget })), { retries: 1, timeoutMs: 32000 })
-        } catch (budgetError) {
-          if (budget > 1000 && isMaxTokensReject(budgetError)) {
-            out = await this.post(`${base}/chat/completions`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.keyFor(candidate)}` } }, JSON.stringify(chatPayload(candidate, { model: candidate.model, messages: candidateMessages, temperature: 0.85, max_tokens: 1000 })), { retries: 1, timeoutMs: 32000 })
-          } else {
-            throw budgetError
-          }
-        }
-        // "[不回复]"决策经清洗后为空串：这里放行（由循环外的 skipped 分支处理）；
-        // 其余空内容或异常短回复明确视为失败并自动切换备用模型
-        const { rawContent, piggy, candidateText } = extractReplyAndPiggy(out)
-        const isSkip = isNoReplyDecision(rawContent) || isNoReplyDecision(piggy.replyText) || isNoReplyDecision(candidateText)
-        const hasLeak = detectFormatLeak(candidateText).leaked
-        const isPilotPureEmoji = Boolean(pilotCtx && isPureEmojiReply(candidateText))
-        if (!isSkip && !hasLeak && !isPilotPureEmoji && isEmptyOrTooShortReply(candidateText, { minChars: 2, minChinese: 2 })) {
-          const emptyErr = new Error('模型接口返回空内容或异常短回复，视为失败并自动切换备用模型')
-          emptyErr.aiResponse = out
-          throw emptyErr
-        }
-        provider = candidate
-        winningPiggy = piggy
-        recordUsage(out, candidate.model)
-        this.noteProviderSuccess(provider)
-        break
-      } catch (error) {
-        if (isMultiImageLimitError(error) && genFrames.length > 1) {
+          const base = apiBase(candidate.baseUrl)
+          const budget = replyMaxTokens(candidate.model)
+          const baseCandidateMessages = isVisionCapable(candidate)
+            ? messages
+            : buildChatMessages(contactWithTone, incoming, { ...genMedia, frames: [] }, mediaAnalysis.text, config.aiSkills || [], promptOpts)
+          const candidateMessages = correctionSuffix.length
+            ? [...baseCandidateMessages, ...correctionSuffix]
+            : baseCandidateMessages
           try {
-            const base = apiBase(candidate.baseUrl)
-            const singleMessages = buildChatMessages(contactWithTone, incoming, { ...genMedia, frames: genFrames.slice(0, 1) }, mediaAnalysis.text, config.aiSkills || [], promptOpts)
-            out = await this.post(`${base}/chat/completions`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.keyFor(candidate)}` } }, JSON.stringify(chatPayload(candidate, { model: candidate.model, messages: singleMessages, temperature: 0.85, max_tokens: replyMaxTokens(candidate.model) })), { retries: 1, timeoutMs: 32000 })
-            const { rawContent: rawSingle, piggy: singlePiggy, candidateText: singleText } = extractReplyAndPiggy(out)
-            const isSkipSingle = isNoReplyDecision(rawSingle) || isNoReplyDecision(singlePiggy.replyText) || isNoReplyDecision(singleText)
-            const hasLeakSingle = detectFormatLeak(singleText).leaked
-            const isPilotPureEmojiSingle = Boolean(pilotCtx && isPureEmojiReply(singleText))
-            if (!isSkipSingle && !hasLeakSingle && !isPilotPureEmojiSingle && isEmptyOrTooShortReply(singleText, { minChars: 2, minChinese: 2 })) {
-              const emptyErr = new Error('模型接口返回空内容或异常短回复，视为失败并自动切换备用模型')
-              emptyErr.aiResponse = out
-              throw emptyErr
+            out = await this.post(`${base}/chat/completions`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.keyFor(candidate)}` } }, JSON.stringify(chatPayload(candidate, { model: candidate.model, messages: candidateMessages, temperature: 0.85, max_tokens: budget })), { retries: 1, timeoutMs: 32000 })
+          } catch (budgetError) {
+            if (budget > 1000 && isMaxTokensReject(budgetError)) {
+              out = await this.post(`${base}/chat/completions`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.keyFor(candidate)}` } }, JSON.stringify(chatPayload(candidate, { model: candidate.model, messages: candidateMessages, temperature: 0.85, max_tokens: 1000 })), { retries: 1, timeoutMs: 32000 })
+            } else {
+              throw budgetError
             }
-            provider = candidate
-            winningPiggy = singlePiggy
-            recordUsage(out, candidate.model)
-            this.noteProviderSuccess(provider)
-            break
-          } catch (retryError) {
-            lastError = retryError
-            this.noteProviderFailure(candidate, retryError)
-            continue
           }
+          // "[不回复]"决策经清洗后为空串：这里放行（由循环外的 skipped 分支处理）；
+          // 其余空内容或异常短回复明确视为失败并自动切换备用模型
+          const { rawContent, piggy, candidateText } = extractReplyAndPiggy(out)
+          const isSkip = isNoReplyDecision(rawContent) || isNoReplyDecision(piggy.replyText) || isNoReplyDecision(candidateText)
+          const hasLeak = detectFormatLeak(candidateText).leaked
+          const isPilotPureEmoji = Boolean(pilotCtx && isPureEmojiReply(candidateText))
+          if (!isSkip && !hasLeak && !isPilotPureEmoji && isEmptyOrTooShortReply(candidateText, { minChars: 2, minChinese: 2 })) {
+            const emptyErr = new Error('模型接口返回空内容或异常短回复，视为失败并自动切换备用模型')
+            emptyErr.aiResponse = out
+            throw emptyErr
+          }
+          provider = candidate
+          winningPiggy = piggy
+          recordUsage(out, candidate.model)
+          this.noteProviderSuccess(provider)
+          break
+        } catch (error) {
+          if (isMultiImageLimitError(error) && genFrames.length > 1) {
+            try {
+              const base = apiBase(candidate.baseUrl)
+              const baseSingleMessages = buildChatMessages(contactWithTone, incoming, { ...genMedia, frames: genFrames.slice(0, 1) }, mediaAnalysis.text, config.aiSkills || [], promptOpts)
+              const singleMessages = correctionSuffix.length ? [...baseSingleMessages, ...correctionSuffix] : baseSingleMessages
+              out = await this.post(`${base}/chat/completions`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.keyFor(candidate)}` } }, JSON.stringify(chatPayload(candidate, { model: candidate.model, messages: singleMessages, temperature: 0.85, max_tokens: replyMaxTokens(candidate.model) })), { retries: 1, timeoutMs: 32000 })
+              const { rawContent: rawSingle, piggy: singlePiggy, candidateText: singleText } = extractReplyAndPiggy(out)
+              const isSkipSingle = isNoReplyDecision(rawSingle) || isNoReplyDecision(singlePiggy.replyText) || isNoReplyDecision(singleText)
+              const hasLeakSingle = detectFormatLeak(singleText).leaked
+              const isPilotPureEmojiSingle = Boolean(pilotCtx && isPureEmojiReply(singleText))
+              if (!isSkipSingle && !hasLeakSingle && !isPilotPureEmojiSingle && isEmptyOrTooShortReply(singleText, { minChars: 2, minChinese: 2 })) {
+                const emptyErr = new Error('模型接口返回空内容或异常短回复，视为失败并自动切换备用模型')
+                emptyErr.aiResponse = out
+                throw emptyErr
+              }
+              provider = candidate
+              winningPiggy = singlePiggy
+              recordUsage(out, candidate.model)
+              this.noteProviderSuccess(provider)
+              break
+            } catch (retryError) {
+              lastError = retryError
+              this.noteProviderFailure(candidate, retryError)
+              continue
+            }
+          }
+          lastError = error
+          this.noteProviderFailure(candidate, error)
+          this.storage.addLog?.({ type: 'ai_provider_failed', message: `${candidate.name || candidate.model} 生成失败，正在尝试备用模型`, detail: failureLogDetail(candidate, error, out, 'reply') })
         }
-        lastError = error
-        this.noteProviderFailure(candidate, error)
-        this.storage.addLog?.({ type: 'ai_provider_failed', message: `${candidate.name || candidate.model} 生成失败，正在尝试备用模型`, detail: failureLogDetail(candidate, error, out, 'reply') })
       }
-    }
-    if (!provider || !out) throw lastError || new Error('没有可用的 AI 模型')
+      if (!provider || !out) throw lastError || new Error('没有可用的 AI 模型')
 
     if (winningPiggy?.deltaError) {
       this.storage.addLog?.({
@@ -3962,21 +4495,21 @@ class AiService {
       })
     }
 
-    const rawReply = winningPiggy ? cleanGeneratedText(winningPiggy.replyText, 600) : (choiceText(out) || '')
-    // 模型输出"[不回复]"时 cleanGeneratedText 会返回空串，必须先按原始内容判断跳过决策，
-    // 否则会掉进"没有生成有效回复"的异常分支（旧版缺陷：不回复决策被当成 AI 故障）
-    const rawContent = String(out?.choices?.[0]?.message?.content || '')
-    if (!rawReply && (isNoReplyDecision(rawContent) || isNoReplyDecision(winningPiggy?.replyText))) {
-      this.storage.addLog({ type: 'ai_reply_skipped', message: `AI 判断当前不适合回复 ${contact?.name || '联系人'}`, detail: { elapsedMs: Date.now() - started, model: provider.model, tokens: usageTracker } })
-      return { ok: true, text: '', labeledText: '', skipped: true, model: provider.model, provider: provider.name, aiLabel: aiLabel(provider), showAiModelLabel, elapsedMs: Date.now() - started, tokens: usageTracker }
-    }
-    if (isNoReplyDecision(rawReply)) {
-      this.storage.addLog({ type: 'ai_reply_skipped', message: `AI 判断当前不适合回复 ${contact?.name || '联系人'}`, detail: { elapsedMs: Date.now() - started, model: provider.model, tokens: usageTracker } })
-      return { ok: true, text: '', labeledText: '', skipped: true, model: provider.model, provider: provider.name, aiLabel: aiLabel(provider), showAiModelLabel, elapsedMs: Date.now() - started, tokens: usageTracker }
-    }
+      const rawReply = winningPiggy ? cleanGeneratedText(winningPiggy.replyText, 600) : (choiceText(out) || '')
+      // 模型输出"[不回复]"时 cleanGeneratedText 会返回空串，必须先按原始内容判断跳过决策，
+      // 否则会掉进"没有生成有效回复"的异常分支（旧版缺陷：不回复决策被当成 AI 故障）
+      const rawContent = String(out?.choices?.[0]?.message?.content || '')
+      if (!rawReply && (isNoReplyDecision(rawContent) || isNoReplyDecision(winningPiggy?.replyText))) {
+        this.storage.addLog({ type: 'ai_reply_skipped', message: `AI 判断当前不适合回复 ${contact?.name || '联系人'}`, detail: { elapsedMs: Date.now() - started, model: provider.model, tokens: usageTracker } })
+        return { ok: true, text: '', labeledText: '', skipped: true, model: provider.model, provider: provider.name, aiLabel: aiLabel(provider), showAiModelLabel, elapsedMs: Date.now() - started, tokens: usageTracker }
+      }
+      if (isNoReplyDecision(rawReply)) {
+        this.storage.addLog({ type: 'ai_reply_skipped', message: `AI 判断当前不适合回复 ${contact?.name || '联系人'}`, detail: { elapsedMs: Date.now() - started, model: provider.model, tokens: usageTracker } })
+        return { ok: true, text: '', labeledText: '', skipped: true, model: provider.model, provider: provider.name, aiLabel: aiLabel(provider), showAiModelLabel, elapsedMs: Date.now() - started, tokens: usageTracker }
+      }
 
-    let text = cleanGeneratedText(rawReply)
-    if (!text) throw new Error('模型没有生成有效回复')
+      text = cleanGeneratedText(rawReply)
+      if (!text) throw new Error('模型没有生成有效回复')
     if (!detectFormatLeak(text).leaked) {
       text = stripTrailingPeriod(clampCasualText(text, 40))
     }
@@ -4022,7 +4555,7 @@ class AiService {
       throw exitError || new Error('没有可用的 AI 模型')
     }
 
-    let rewritten = false
+      rewritten = false
     if (pilotCtx && isPureEmojiReply(text) && !pilotCtx.allowPureEmoji) {
       this.storage.addLog?.({
         type: 'topic_warmth_emoji_blocked',
@@ -4182,128 +4715,107 @@ class AiService {
         } catch { /* 复读守卫重写失败不影响主流程 */ }
       }
     }
-    // 双消息（允许而非必须）：真人常连发两条。命中硬信号/关玩笑时禁止追发第二条
-    let text2 = ''
-    const isGreeting = isGreetingOrSimpleAck(incoming)
-    const twoChanceRaw = Number(this.storage.get().settings?.twoMessageChance)
-    const baseChance = Number.isFinite(twoChanceRaw) ? Math.min(1, Math.max(0, twoChanceRaw)) : 0.35
-    // 打招呼、问好或简单应答，或明确关闭双消息（baseChance <= 0），或经济模式关闭双消息尾巴，或命中硬信号/试点触发点B一律不追发第二条
-    const pilotSuppressTwo = Boolean(pilotCtx && (skipTextChecksForPilotPureEmoji || pilotCtx.warmthResult?.unreceivedPrevious || pilotCtx.shouldSwitchTopic))
-    const twoChance = (isGreeting || isMetadataOnlyMedia || baseChance <= 0 || !modeConfig.twoMessageEnabled || contactWithTone._disableJoke || hardSignals.hit || pilotSuppressTwo)
-      ? 0
-      : (hasMediaContext ? Math.max(baseChance, 0.65) : baseChance)
-    if (twoChance > 0 && Math.random() < twoChance) {
-      try {
-        // 极轻量级追发上下文：仅传入上一句简短对话，不带 3000 tokens 冗余长背景，单次追发立省 97% Token
-        const moodContext = (mediaAnalysis?.text || '').slice(0, 100)
-        const followMessages = [
-          {
-            role: 'system',
-            content: `<role>你是刚才在私信聊天的真人朋友，现在紧跟着上一句随口补一句简短的生活日常话。</role>
-<rules>
-- 字数 2 到 8 个字，情绪基调必须与第一句严格完全一致。
-- 补句也要带上第一句里的主体或细节（如“猫是真能装呀”“这手速是真绝呀”“今天也辛苦啦”），不许只剩光秃秃的感叹词（“太逗了”“真服了呀”“太绝了”这类单独成句就是病句）。
-- 绝不开新话题，绝不解释第一句，必须是自然完整的中文口语短句，严禁未说完的半截词。
-- 短促干脆，可用“呀、呢”收尾软化，收住时可用“行吧”一类轻轻合上；“哈哈哈”只在真好笑时用、一条最多一次且必须有下文，不许当开场白；绝不输出方括号表情。${moodContext ? `\n当前情境：${moodContext}` : ''}
-</rules>
-<output_format>只输出这一句话的纯文本，不要引号标点或解释。</output_format>`,
-          },
-          { role: 'user', content: incoming ? `对方说：${incoming.slice(0, 50)}` : '对方发来了一个作品分享' },
-          { role: 'assistant', content: text },
-          { role: 'user', content: '紧跟刚才那句，随口补一句完整的简短反应（2~8个字，必须是完整口语短句，严禁截断或半截词，只输出这一句话）：' },
-        ]
-        const revised2 = await callDraftExit(followMessages, { temperature: 0.7, maxTokens: 80, reasoningTokens: 1500, retries: 0, timeoutMs: 10000 })
-        const t2 = revised2.text
-        // 追发第二句必须是完整语义口语，严禁单字、半截词、提示词元指令泄露
-        const t2ChineseLen = (t2.match(/[\u4e00-\u9fa5]/g) || []).length
-        if (
-          t2
-          && isValidChineseChatReply(t2)
-          && t2ChineseLen >= 2
-          && t2ChineseLen <= 12
-          && !isSeveredOrBrokenPhrase(t2)
-          && !isReasoningLeak(t2)
-          && !isHollowOrMeta(t2)
-          && !detectFormatLeak(t2).leaked
-          && (publicComment || !checkMemoryRecallGuard(t2, contactMemory, safeContact?.learning, nowMs).blocked)
-          && !sharesLongSubstring(t2, text, 4)
-          && !isIllogicalFollowup(t2, incoming, text)
-          && replyQualityIssues(t2, hasMediaContext, contactWithTone._allowEmoji, { disableJoke: contactWithTone._disableJoke }).length === 0
-        ) {
-          text2 = stripTrailingPeriod(clampCasualText(t2, 16))
+      // 硬信号/严肃情绪强制兑现：禁止任何 emoji 和笑声/玩笑残留
+      if (!contactWithTone._allowEmoji) {
+        text = text.replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, '').trim()
+      }
+      if (contactWithTone._disableJoke) {
+        text = text
+          .replace(/^(?:哈哈哈+|笑死我?了?|嘻嘻+)[，,！!\s]*/g, '')
+          .replace(/[，,]?\s*(?:哈哈哈+|笑死我?了?|嘻嘻+|我开玩笑的?)$/g, '')
+          .trim()
+        if (!text || /(?:开玩笑|哈哈哈|笑死|嘻嘻)/.test(text)) {
+          this.storage.addLog?.({ type: 'ai_reply_rejected', message: `${contact?.name || '联系人'} 命中硬信号但回复仍含玩笑内容，已拦截拒发`, detail: { rejectedText: text, model: provider.model } })
+          return { ok: true, text: '', text2: '', labeledText: '', skipped: true, rejected: true, rejectedReason: 'joke_blocked_by_hard_signal', model: provider.model, provider: provider.name, aiLabel: aiLabel(provider), showAiModelLabel, elapsedMs: Date.now() - started, tokens: usageTracker }
         }
-      } catch { text2 = '' }
-    }
-    // 硬信号/严肃情绪强制兑现：禁止任何 emoji 和笑声/玩笑残留
-    if (!contactWithTone._allowEmoji) {
-      text = text.replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, '').trim()
-    }
-    if (contactWithTone._disableJoke) {
-      text = text
-        .replace(/^(?:哈哈哈+|笑死我?了?|嘻嘻+)[，,！!\s]*/g, '')
-        .replace(/[，,]?\s*(?:哈哈哈+|笑死我?了?|嘻嘻+|我开玩笑的?)$/g, '')
-        .trim()
-      if (!text || /(?:开玩笑|哈哈哈|笑死|嘻嘻)/.test(text)) {
-        this.storage.addLog?.({ type: 'ai_reply_rejected', message: `${contact?.name || '联系人'} 命中硬信号但回复仍含玩笑内容，已拦截拒发`, detail: { rejectedText: text, model: provider.model } })
-        return { ok: true, text: '', text2: '', labeledText: '', skipped: true, rejected: true, rejectedReason: 'joke_blocked_by_hard_signal', model: provider.model, provider: provider.name, aiLabel: aiLabel(provider), showAiModelLabel, elapsedMs: Date.now() - started, tokens: usageTracker }
       }
-    }
-    // 出站硬拦截 ①：格式泄露检测
-    const postLeak = detectFormatLeak(text)
-    if (postLeak.leaked) {
-      this.storage.addLog?.({ type: 'ai_reply_rejected', message: `${contact?.name || '联系人'} 的回复存在格式泄露（${postLeak.reason}），已拦截拒发`, detail: { rejectedText: text.slice(0, 120), reason: postLeak.reason, model: provider.model } })
-      return { ok: true, text: '', text2: '', labeledText: '', skipped: true, rejected: true, rejectedReason: 'format_leak', model: provider.model, provider: provider.name, aiLabel: aiLabel(provider), showAiModelLabel, elapsedMs: Date.now() - started, tokens: usageTracker }
-    }
-    // 发送前召回拦截：命中召回触发词且记忆库查无对应有效记录 → 拦截
-    if (!publicComment) {
-      const recallCheck = checkMemoryRecallGuard(text, contactMemory, safeContact?.learning, nowMs)
-      if (recallCheck.blocked) {
-        this.storage.addLog?.({ type: 'ai_reply_rejected', message: `${contact?.name || '联系人'} 的回复触发无依据记忆召回（${recallCheck.reason}），已拦截拒发`, detail: { rejectedText: text, reason: recallCheck.reason, model: provider.model } })
-        return { ok: true, text: '', text2: '', labeledText: '', skipped: true, rejected: true, rejectedReason: 'ungrounded_memory_recall', model: provider.model, provider: provider.name, aiLabel: aiLabel(provider), showAiModelLabel, elapsedMs: Date.now() - started, tokens: usageTracker }
+      // 出站硬拦截 ①：格式泄露检测
+      const postLeak = detectFormatLeak(text)
+      if (postLeak.leaked) {
+        this.storage.addLog?.({ type: 'ai_reply_rejected', message: `${contact?.name || '联系人'} 的回复存在格式泄露（${postLeak.reason}），已拦截拒发`, detail: { rejectedText: text.slice(0, 120), reason: postLeak.reason, model: provider.model } })
+        return { ok: true, text: '', text2: '', labeledText: '', skipped: true, rejected: true, rejectedReason: 'format_leak', model: provider.model, provider: provider.name, aiLabel: aiLabel(provider), showAiModelLabel, elapsedMs: Date.now() - started, tokens: usageTracker }
       }
-    }
-    // 情绪同频测试硬边界 ①（代码层兜底）：禁止编造“我”未发生过的失眠/被骂/分手/家里事等生活事件
-    if (moodLowApplied && hasMoodLowSelfFabrication(text, safeContact)) {
-      this.storage.addLog?.({ type: 'ai_reply_rejected', message: `${contact?.name || '联系人'} 的低落同频回复疑似编造我方生活事件，已拦截拒发`, detail: { rejectedText: text, reason: 'mood_low_self_fabrication', model: provider.model } })
-      return { ok: true, text: '', text2: '', labeledText: '', skipped: true, rejected: true, rejectedReason: 'mood_low_self_fabrication', model: provider.model, provider: provider.name, aiLabel: aiLabel(provider), showAiModelLabel, elapsedMs: Date.now() - started, tokens: usageTracker }
-    }
-    // 试点时间线校验（时间词换算 + 重问已答问题剔除/丢弃）
-    if (pilotCtx && !skipTextChecksForPilotPureEmoji) {
-      const tlRes = guardDraftTimeline({ draftText: text, messages: pilotCtx.allMessages, now: nowMs })
-      if (tlRes.discarded || !tlRes.ok) {
-        this.storage.addLog?.({
-          type: 'timeline_guard_rejected',
-          message: `${contact?.name || '联系人'} 的回复未通过时间线校验被拦截丢弃`,
-          detail: { name: contact?.name || '', channel: 'reply', rejectedText: text, actions: tlRes.actions, model: provider.model },
+      // 发送前召回拦截：命中召回触发词且记忆库查无对应有效记录 → 拦截
+      if (!publicComment) {
+        const recallCheck = checkMemoryRecallGuard(text, contactMemory, safeContact?.learning, nowMs)
+        if (recallCheck.blocked) {
+          this.storage.addLog?.({ type: 'ai_reply_rejected', message: `${contact?.name || '联系人'} 的回复触发无依据记忆召回（${recallCheck.reason}），已拦截拒发`, detail: { rejectedText: text, reason: recallCheck.reason, model: provider.model } })
+          return { ok: true, text: '', text2: '', labeledText: '', skipped: true, rejected: true, rejectedReason: 'ungrounded_memory_recall', model: provider.model, provider: provider.name, aiLabel: aiLabel(provider), showAiModelLabel, elapsedMs: Date.now() - started, tokens: usageTracker }
+        }
+      }
+      // 情绪同频测试硬边界 ①（代码层兜底）：禁止编造“我”未发生过的失眠/被骂/分手/家里事等生活事件
+      if (moodLowApplied && hasMoodLowSelfFabrication(text, safeContact)) {
+        this.storage.addLog?.({ type: 'ai_reply_rejected', message: `${contact?.name || '联系人'} 的低落同频回复疑似编造我方生活事件，已拦截拒发`, detail: { rejectedText: text, reason: 'mood_low_self_fabrication', model: provider.model } })
+        return { ok: true, text: '', text2: '', labeledText: '', skipped: true, rejected: true, rejectedReason: 'mood_low_self_fabrication', model: provider.model, provider: provider.name, aiLabel: aiLabel(provider), showAiModelLabel, elapsedMs: Date.now() - started, tokens: usageTracker }
+      }
+
+      // E2：合并预算护栏拦截（timeline_guard / E1 媒体护栏 / 元数据编造护栏）→ 最多带纠偏再生 1 次
+      let guardBlock = null
+      if (pilotCtx && !skipTextChecksForPilotPureEmoji) {
+        const tlRes = guardDraftTimeline({ draftText: text, messages: pilotCtx.allMessages, now: nowMs })
+        if (tlRes.discarded || !tlRes.ok) {
+          guardBlock = { reason: 'timeline_guard_discarded', hit: (tlRes.removedQuestions || []).join('；'), actions: tlRes.actions }
+        } else if (tlRes.modified) {
+          this.storage.addLog?.({
+            type: 'timeline_guard_rewritten',
+            message: `${contact?.name || '联系人'} 的回复时间线已自动修正`,
+            detail: { name: contact?.name || '', channel: 'reply', before: text, after: tlRes.text, actions: tlRes.actions, model: provider.model },
+          })
+          text = tlRes.text
+          rewritten = true
+        }
+      }
+      if (!guardBlock && hasMediaContext && !skipTextChecksForPilotPureEmoji) {
+        const mediaGuard = checkMediaReplyGuardrails(text, {
+          media,
+          hasVideoUnderstanding,
+          recentReplies: recentMediaReplies,
         })
-        return { ok: true, text: '', text2: '', labeledText: '', skipped: true, rejected: true, rejectedReason: 'timeline_guard_discarded', model: provider.model, provider: provider.name, aiLabel: aiLabel(provider), showAiModelLabel, elapsedMs: Date.now() - started, tokens: usageTracker }
+        if (mediaGuard.blocked) {
+          guardBlock = { reason: mediaGuard.reason, hit: mediaGuard.hit }
+        }
       }
-      if (tlRes.modified) {
-        this.storage.addLog?.({
-          type: 'timeline_guard_rewritten',
-          message: `${contact?.name || '联系人'} 的回复时间线已自动修正`,
-          detail: { name: contact?.name || '', channel: 'reply', before: text, after: tlRes.text, actions: tlRes.actions, model: provider.model },
+      if (!guardBlock && isMetadataOnlyMedia && !skipTextChecksForPilotPureEmoji) {
+        const metaCheck = hasMetadataOnlyContentFabrication(text, {
+          title: media.videoPageTitle || '',
+          description: media.videoPageDescription || '',
         })
-        text = tlRes.text
-        rewritten = true
+        if (metaCheck.fabricated) {
+          guardBlock = { reason: metaCheck.reason, hit: metaCheck.hitToken || '' }
+        }
       }
-    }
-    // 终极安全栅栏：绝不允许发出无中文、英文系统词泄露或乱码的回复
-    if (!skipTextChecksForPilotPureEmoji && !isValidChineseChatReply(text)) {
-      this.storage.addLog?.({ type: 'ai_reply_rejected', message: `${contact?.name || '联系人'} 的回复存在语言异常或英文乱码（${text.slice(0, 30)}），已终极拦截拒发`, detail: { rejectedText: text, model: provider.model } })
-      return { ok: true, text: '', text2: '', labeledText: '', skipped: true, rejected: true, model: provider.model, provider: provider.name, aiLabel: aiLabel(provider), showAiModelLabel, elapsedMs: Date.now() - started, tokens: usageTracker }
-    }
-    // 元数据-only 视频护栏：绝不允许凭作者名/标题词编造画面或内容断言
-    if (isMetadataOnlyMedia && !skipTextChecksForPilotPureEmoji) {
-      const metaCheck = hasMetadataOnlyContentFabrication(text, {
-        title: media.videoPageTitle || '',
-        description: media.videoPageDescription || '',
-      })
-      if (metaCheck.fabricated) {
+
+      if (guardBlock) {
+        if (guardAttempt === 0) {
+          firstGuardRejection = { text, reason: guardBlock.reason, hit: guardBlock.hit || '', actions: guardBlock.actions }
+          guardRegenerated = true
+          this.storage.addLog?.({
+            type: 'media_guard_regen_triggered',
+            message: `${contact?.name || '联系人'} 草稿触发护栏（${guardBlock.reason}），带纠偏指令重新生成 1 次`,
+            detail: { name: contact?.name || '', reason: guardBlock.reason, hit: guardBlock.hit || '', rejectedText: text, model: provider.model },
+          })
+          continue
+        }
+        if (guardBlock.reason === 'timeline_guard_discarded') {
+          this.storage.addLog?.({
+            type: 'timeline_guard_rejected',
+            message: `${contact?.name || '联系人'} 的回复未通过时间线校验被拦截丢弃`,
+            detail: { name: contact?.name || '', channel: 'reply', rejectedText: text, actions: guardBlock.actions, model: provider.model },
+          })
+        }
         this.storage.addLog?.({
-          type: 'ai_reply_rejected',
-          message: `${contact?.name || '联系人'} 的纯元数据视频回复疑似凭标题/作者名编造内容（${metaCheck.reason}），已拦截跳过`,
-          detail: { rejectedText: text, reason: metaCheck.reason, hitToken: metaCheck.hitToken || '', model: provider.model },
+          type: 'media_guard_regen_exhausted',
+          message: `${contact?.name || '联系人'} 护栏再生 1 次仍被拦截（${guardBlock.reason}），已静默跳过`,
+          detail: {
+            name: contact?.name || '',
+            firstRejectedText: firstGuardRejection?.text || '',
+            firstReason: firstGuardRejection?.reason || '',
+            firstHit: firstGuardRejection?.hit || '',
+            secondRejectedText: text,
+            secondReason: guardBlock.reason,
+            secondHit: guardBlock.hit || '',
+            model: provider.model,
+          },
         })
         return {
           ok: true,
@@ -4312,8 +4824,9 @@ class AiService {
           labeledText: '',
           skipped: true,
           rejected: true,
-          rejectedReason: metaCheck.reason,
-          metadataOnly: true,
+          rejectedReason: guardBlock.reason,
+          guardRegenerated: true,
+          metadataOnly: Boolean(isMetadataOnlyMedia && guardBlock.reason.startsWith('metadata_only')),
           model: provider.model,
           provider: provider.name,
           aiLabel: aiLabel(provider),
@@ -4322,6 +4835,63 @@ class AiService {
           tokens: usageTracker,
         }
       }
+
+      // 终极安全栅栏：绝不允许发出无中文、英文系统词泄露或乱码的回复
+      if (!skipTextChecksForPilotPureEmoji && !isValidChineseChatReply(text)) {
+        this.storage.addLog?.({ type: 'ai_reply_rejected', message: `${contact?.name || '联系人'} 的回复存在语言异常或英文乱码（${text.slice(0, 30)}），已终极拦截拒发`, detail: { rejectedText: text, model: provider.model } })
+        return { ok: true, text: '', text2: '', labeledText: '', skipped: true, rejected: true, model: provider.model, provider: provider.name, aiLabel: aiLabel(provider), showAiModelLabel, elapsedMs: Date.now() - started, tokens: usageTracker }
+      }
+
+      // 双消息（允许而非必须）：真人常连发两条。命中硬信号/关玩笑时禁止追发第二条
+      text2 = ''
+      const isGreeting = isGreetingOrSimpleAck(incoming)
+      const twoChanceRaw = Number(this.storage.get().settings?.twoMessageChance)
+      const baseChance = Number.isFinite(twoChanceRaw) ? Math.min(1, Math.max(0, twoChanceRaw)) : 0.35
+      const pilotSuppressTwo = Boolean(pilotCtx && (skipTextChecksForPilotPureEmoji || pilotCtx.warmthResult?.unreceivedPrevious || pilotCtx.shouldSwitchTopic))
+      const twoChance = (isGreeting || isMetadataOnlyMedia || baseChance <= 0 || !modeConfig.twoMessageEnabled || contactWithTone._disableJoke || hardSignals.hit || pilotSuppressTwo)
+        ? 0
+        : (hasMediaContext ? Math.max(baseChance, 0.65) : baseChance)
+      if (twoChance > 0 && Math.random() < twoChance) {
+        try {
+          const moodContext = (mediaAnalysis?.text || '').slice(0, 100)
+          const followMessages = [
+            {
+              role: 'system',
+              content: `<role>你是刚才在私信聊天的真人朋友，现在紧跟着上一句随口补一句简短的生活日常话。</role>
+<rules>
+- 字数 2 到 8 个字，情绪基调必须与第一句严格完全一致。
+- 补句也要带上第一句里的主体或细节（如“猫是真能装呀”“这手速是真绝呀”“今天也辛苦啦”），不许只剩光秃秃的感叹词（“太逗了”“真服了呀”“太绝了”这类单独成句就是病句）。
+- 绝不开新话题，绝不解释第一句，必须是自然完整的中文口语短句，严禁未说完的半截词。
+- 短促干脆，可用“呀、呢”收尾软化，收住时可用“行吧”一类轻轻合上；“哈哈哈”只在真好笑时用、一条最多一次且必须有下文，不许当开场白；绝不输出方括号表情。${moodContext ? `\n当前情境：${moodContext}` : ''}
+</rules>
+<output_format>只输出这一句话的纯文本，不要引号标点或解释。</output_format>`,
+            },
+            { role: 'user', content: incoming ? `对方说：${incoming.slice(0, 50)}` : '对方发来了一个作品分享' },
+            { role: 'assistant', content: text },
+            { role: 'user', content: '紧跟刚才那句，随口补一句完整的简短反应（2~8个字，必须是完整口语短句，严禁截断或半截词，只输出这一句话）：' },
+          ]
+          const revised2 = await callDraftExit(followMessages, { temperature: 0.7, maxTokens: 80, reasoningTokens: 1500, retries: 0, timeoutMs: 10000 })
+          const t2 = revised2.text
+          const t2ChineseLen = (t2.match(/[\u4e00-\u9fa5]/g) || []).length
+          if (
+            t2
+            && isValidChineseChatReply(t2)
+            && t2ChineseLen >= 2
+            && t2ChineseLen <= 12
+            && !isSeveredOrBrokenPhrase(t2)
+            && !isReasoningLeak(t2)
+            && !isHollowOrMeta(t2)
+            && !detectFormatLeak(t2).leaked
+            && (publicComment || !checkMemoryRecallGuard(t2, contactMemory, safeContact?.learning, nowMs).blocked)
+            && !sharesLongSubstring(t2, text, 4)
+            && !isIllogicalFollowup(t2, incoming, text)
+            && replyQualityIssues(t2, hasMediaContext, contactWithTone._allowEmoji, { disableJoke: contactWithTone._disableJoke }).length === 0
+          ) {
+            text2 = stripTrailingPeriod(clampCasualText(t2, 16))
+          }
+        } catch { text2 = '' }
+      }
+      break
     }
 
     // 私信成功生成草稿后更新联系人本地记忆（Piggyback delta + 轮次/情绪/档位，写入失败或增量坏掉绝不阻塞主回复）
@@ -4402,6 +4972,20 @@ class AiService {
       this.syncPilotTopicWarmthToContact(contact.name, nextPilotState)
     }
 
+    // 成功媒体回复：清零连续无信号计数（冷却轮次随媒体分享递减）并记录最近已发媒体回复（供 E1 近重复检测）
+    if (!publicComment && hasMediaInput && contact?.name) {
+      const curLedger = this.readMediaNoSignalLedger(contact)
+      if (curLedger.consecutiveNoSignal > 0 || curLedger.cooldownMediaRemaining > 0) {
+        this.writeMediaNoSignalLedger(contact, {
+          ...curLedger,
+          consecutiveNoSignal: 0,
+          cooldownMediaRemaining: Math.max(0, curLedger.cooldownMediaRemaining - 1),
+          lastUpdatedAt: new Date(nowMs).toISOString(),
+        })
+      }
+      this.recordMediaReplyHistory(contact, text, nowMs)
+    }
+
     const mediaTier = workResult?.tier || (frames.length ? (media.mediaKind === 'image' || media.captureSource === 'aweme_images_data' ? TIERS.M0_IMAGE_TEXT : (modeConfig.mode === 'economy' ? TIERS.M2_HALF : TIERS.M2_SAMPLED)) : (hasMediaContext ? TIERS.M4_TEXT_ONLY : ''))
     const label = aiLabel(provider)
     const tokenNotice = usageTracker.total > 0 ? ` (消耗 ${usageTracker.total} tokens: 输入${usageTracker.prompt}/输出${usageTracker.completion})` : ''
@@ -4437,6 +5021,9 @@ class AiService {
         mediaTier,
         cacheHitCore: Boolean(workResult?.cacheHitCore),
         consensusEnabled: Boolean(workResult?.consensus?.enabled),
+        commentGrade: commentGradeInfo.grade,
+        mediaSignal,
+        guardRegenerated,
         mediaAnalysis: mediaAnalysis.text || '',
         model: provider.model,
         provider: provider.name,
@@ -4469,6 +5056,9 @@ class AiService {
       showAiModelLabel,
       hardSignals,
       mediaTier,
+      commentGrade: commentGradeInfo.grade,
+      mediaSignal,
+      guardRegenerated,
       workResult,
       effectiveMode: modeConfig.mode,
       modeSource: modeConfig.source,
@@ -4500,7 +5090,10 @@ class AiService {
     const mediaKind = String(source.mediaKind || (source.detectedVideo ? 'video' : frames.length ? 'media' : '') || '').trim()
     const decodedVideoFrames = Math.max(0, Math.floor(Number(source.decodedVideoFrames || 0) || 0))
     const detectedVideo = Boolean(source.detectedVideo || mediaKind === 'video')
-    const videoComments = (Array.isArray(source.videoComments) ? source.videoComments : [])
+    const rawCommentList = Array.isArray(source.videoComments) && source.videoComments.length
+      ? source.videoComments
+      : (Array.isArray(source.structuredComments) ? source.structuredComments.map((item) => (typeof item === 'string' ? item : item?.text || '')) : [])
+    const videoComments = rawCommentList
       .map((item) => String(item || '').replace(/\s+/g, ' ').trim())
       .filter((item) => Boolean(item) && !isLowInfoComment(item))
       .slice(0, 30)
@@ -4529,6 +5122,7 @@ class AiService {
       albumImageCount: Math.max(0, Math.floor(Number(source.albumImageCount || 0) || 0)),
       arbitration: source.arbitration || null,
       consensus: source.consensus || null,
+      ...(Array.isArray(source.structuredComments) && source.structuredComments.length ? { structuredComments: source.structuredComments } : {}),
       tier: source.tier || '',
     }
   }
@@ -5853,4 +6447,11 @@ module.exports = {
   isSparkNearDuplicate,
   checkSparkAnchorReuse,
   pickSparkFallbackGreeting,
+  MEDIA_CLICHE_BLACKLIST,
+  HONEST_NO_SIGNAL_FALLBACKS,
+  extractMediaTitleCores,
+  char2GramJaccard,
+  checkMediaReplyGuardrails,
+  pickHonestNoSignalFallback,
+  gradeCommentSignals,
 }

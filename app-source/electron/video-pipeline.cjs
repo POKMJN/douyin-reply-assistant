@@ -109,9 +109,6 @@ function buildFrameTimestampsForTier(tier, durationSec, { pathVariant = 'A', fra
 function hasSufficientTextSignals({ asrText = '', title = '', description = '', consensusResult = null, rawComments = [] } = {}) {
   const asrChars = countEffectiveAsrChars(asrText)
   if (asrChars >= 5) return true
-  const titleChars = countEffectiveAsrChars(title)
-  const descChars = countEffectiveAsrChars(description)
-  if (titleChars + descChars >= 6) return true
   if (consensusResult?.enabled) return true
   if (Array.isArray(rawComments) && rawComments.filter((c) => countEffectiveAsrChars(typeof c === 'string' ? c : c?.text) >= 4).length >= 2) {
     return true
@@ -233,11 +230,15 @@ function selectMediaTier({
   }
 
   // 长视频（> 30s）
-  // 经济模式：禁用 M2-Sampled 12 帧！有口播走 M3（2 帧+全量 ASR），无口播降 M4+共识
+  // 经济模式：禁用 M2-Sampled 12 帧！有口播走 M3（2 帧+全量 ASR）；已有解码帧走 M2-Half（<=4 帧）；无帧无口播才降 M4/M_ABORT
   if (isEconomy && !isBudget80) {
     const asrChars = Number(asr?.effectiveChars ?? countEffectiveAsrChars(asr?.text || '')) || 0
     if (asrChars >= 15) {
       return { tier: TIERS.M3_SPEECH_LITE, reason: 'economy_long_video_m3_only', pathVariant: 'A', frameLimit: 2 }
+    }
+    const validFramesCount = Array.isArray(frames) ? frames.filter(Boolean).length : 0
+    if (validFramesCount > 0) {
+      return { tier: TIERS.M2_HALF, reason: 'economy_long_video_with_frames_m2_half', pathVariant: null, frameLimit: Math.min(4, ECONOMY_VIDEO_FRAME_CAP) }
     }
     if (!textOk) {
       return { tier: TIERS.M_ABORT_INSUFFICIENT, reason: 'economy_long_video_no_speech_no_text', pathVariant: null, frameLimit: 0 }

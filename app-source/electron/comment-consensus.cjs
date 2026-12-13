@@ -350,9 +350,290 @@ function arbitrateVisualAndConsensus({
   }
 }
 
+const GRADE_STOP_BIGRAMS = new Set([
+  '哈哈', '真的', '笑死', '太逗', '绝了', '感觉', '觉得', '这个', '那个', '什么', '怎么',
+  '有点', '就是', '还是', '可以', '不是', '一样', '已经', '自己', '现在', '时候', '里面',
+  '出来', '起来', '下去', '这样', '那样', '这么', '那么', '一个', '一下', '一起', '不会',
+  '没有', '知道', '看到', '看见', '好像', '确实', '实在', '真是', '太好', '好笑',
+])
+
+function isWaterCommentForGrade(text = '') {
+  const s = String(text || '').replace(/\s+/g, ' ').trim()
+  if (!s) return true
+  if (isLowInfoOrFillerComment(s)) return true
+  const stripped = s
+    .replace(/@[\S]+/g, '')
+    .replace(/\[[^\]]+\]/g, '')
+    .replace(/[\s\p{P}\p{S}\p{Extended_Pictographic}\uFE0F\u200D]+/gu, '')
+    .trim()
+  if ([...stripped].length < 4) return true
+  return false
+}
+
+function extractFocusTokens(text = '') {
+  const clean = String(text || '')
+    .replace(/@[\S]+/g, '')
+    .replace(/\[[^\]]+\]/g, '')
+    .replace(/[\s\p{P}\p{S}]+/gu, '')
+    .toLowerCase()
+  const tokens = new Set()
+  const hanRuns = clean.match(/[\u4e00-\u9fa5]{2,}/g) || []
+  for (const run of hanRuns) {
+    const chars = [...run]
+    for (let i = 0; i <= chars.length - 2; i += 1) {
+      const bg = chars[i] + chars[i + 1]
+      if (!GRADE_STOP_BIGRAMS.has(bg)) tokens.add(bg)
+    }
+  }
+  const alnumRuns = clean.match(/[a-z0-9]{2,}/gi) || []
+  for (const w of alnumRuns) tokens.add(w)
+  return tokens
+}
+
+// v1.3.4 评论三级判据（strong / weak / none）：
+// - 清洗水评（纯表情/@好友/<4字无实义）
+// - 作者置顶计 2 票；视觉/音频否决或分裂（双阵营各 >= 35%）归 none
+// - 强（strong）：有赞数时有效 >= 3 且点赞加权同向 >= 60%；或无赞数时作者置顶 + >= 2 同向；或有效 >= 4 且 >= 75% 聚焦同一笑点
+// - 弱（weak）：1-2 条有效不冲突、或无赞数主题分散、或有赞同向 45%-59%（或未达强且未分裂）
+// - 无（none）：有效 = 0 / 分裂双阵营各 >= 35% / 视觉音频否决
+function gradeCommentSignals(rawComments = [], { consensusResult = null, arbitration = null, physicalConflict = false } = {}) {
+  const normalized = (Array.isArray(rawComments) ? rawComments : [])
+    .map((item, idx) => {
+      const norm = normalizeCommentItem(item, idx)
+      if (!norm) return null
+      const explicitStance = (typeof item === 'object' && item) ? String(item.stance || item.polarity || '').trim().toLowerCase() : ''
+      return { ...norm, explicitStance }
+    })
+    .filter((item) => item && item.text && !isWaterCommentForGrade(item.text))
+
+  if (!normalized.length) {
+    return {
+      grade: 'none',
+      reason: 'no_valid_comments',
+      validCount: 0,
+      validComments: [],
+      summary: '',
+      hasMetrics: false,
+      split: false,
+      vetoed: false,
+      dominantRatio: 0,
+      focusRatio: 0,
+    }
+  }
+
+  const hasMetrics = normalized.some((c) => c.hasMetrics)
+  if (arbitration?.vetoedByVisualAudio || physicalConflict) {
+    return {
+      grade: 'none',
+      reason: 'vetoed_by_visual_audio',
+      validCount: normalized.length,
+      validComments: normalized,
+      summary: '',
+      hasMetrics,
+      split: false,
+      vetoed: true,
+      dominantRatio: 0,
+      focusRatio: 0,
+    }
+  }
+
+  const annotated = normalized.map((c) => {
+    const stanceGroup = inferCommentStance(c)
+    const isPinnedTop = Boolean(c.isPinned)
+    const votes = (c.isAuthor && (isPinnedTop || c.text.length >= 4)) || isPinnedTop
+      ? 2
+      : (c.isAuthorLiked ? 2 : 1)
+    return { ...c, stanceGroup, isPinnedTop, votes }
+  })
+
+  const sumDigg = annotated.reduce((acc, c) => acc + (c.diggCount || 0), 0)
+  const useDiggWeights = hasMetrics && sumDigg > 0
+  const weightOf = (c) => (useDiggWeights ? Math.max(0, c.diggCount || 0) : c.votes)
+
+  let proW = 0
+  let conW = 0
+  let alignedW = 0
+  let neutralW = 0
+  let totalW = 0
+  for (const c of annotated) {
+    const w = weightOf(c)
+    totalW += w
+    if (c.stanceGroup === 'pro') proW += w
+    else if (c.stanceGroup === 'con') conW += w
+    else if (c.stanceGroup === 'neutral') neutralW += w
+    else alignedW += w
+  }
+
+  const proShare = totalW > 0 ? proW / totalW : 0
+  const conShare = totalW > 0 ? conW / totalW : 0
+  const isSplit = Boolean(
+    consensusResult?.split
+    || arbitration?.splitZeroed
+    || (proW > 0 && conW > 0 && proShare >= 0.35 && conShare >= 0.35),
+  )
+  if (isSplit) {
+    return {
+      grade: 'none',
+      reason: 'polarized_split',
+      validCount: annotated.length,
+      validComments: annotated,
+      summary: '',
+      hasMetrics,
+      split: true,
+      vetoed: false,
+      dominantRatio: 0,
+      focusRatio: 0,
+    }
+  }
+
+  const validCount = annotated.length
+  const pinnedItem = annotated.find((c) => c.isAuthor && c.isPinnedTop) || annotated.find((c) => c.isPinnedTop) || null
+  const pinnedStance = pinnedItem ? pinnedItem.stanceGroup : ''
+  const pinnedAlignedOthers = pinnedItem
+    ? annotated.filter((c) => c.index !== pinnedItem.index && (pinnedStance === 'con' ? (c.stanceGroup === 'con' || c.stanceGroup === 'aligned') : (c.stanceGroup !== 'con' && c.stanceGroup !== 'neutral')))
+    : []
+
+  if (useDiggWeights) {
+    let dominantStance = 'aligned'
+    let dominantW = 0
+    if (proW > 0 && conW > 0) {
+      dominantStance = proW >= conW ? 'pro' : 'con'
+      dominantW = Math.max(proW, conW)
+    } else if (proW > 0) {
+      dominantStance = 'pro'
+      dominantW = proW + alignedW
+    } else if (conW > 0) {
+      dominantStance = 'con'
+      dominantW = conW + alignedW
+    } else {
+      dominantStance = 'aligned'
+      dominantW = alignedW
+    }
+    const dominantRatio = totalW > 0 ? Number((dominantW / totalW).toFixed(4)) : 0
+    const isStrongByDigg = validCount >= 3 && dominantRatio >= 0.60
+    const isStrongByPin = Boolean(pinnedItem && pinnedAlignedOthers.length >= 2)
+    if (isStrongByDigg || isStrongByPin) {
+      const sorted = [...annotated].sort((a, b) => (b.diggCount || 0) - (a.diggCount || 0) || b.votes - a.votes)
+      const summary = (consensusResult?.enabled && consensusResult?.consensus?.summary)
+        ? consensusResult.consensus.summary
+        : sorted.slice(0, 3).map((c) => c.text).join('；')
+      return {
+        grade: 'strong',
+        reason: isStrongByDigg ? 'digg_weighted_consensus' : 'author_pinned_aligned',
+        validCount,
+        validComments: annotated,
+        summary,
+        hasMetrics: true,
+        split: false,
+        vetoed: false,
+        dominantStance,
+        dominantRatio,
+        focusRatio: dominantRatio,
+      }
+    }
+    const sorted = [...annotated].sort((a, b) => (b.diggCount || 0) - (a.diggCount || 0) || b.votes - a.votes)
+    return {
+      grade: 'weak',
+      reason: validCount <= 2 ? 'few_valid_comments' : (dominantRatio >= 0.45 ? 'digg_moderate_agreement' : 'digg_low_agreement'),
+      validCount,
+      validComments: annotated,
+      summary: sorted.slice(0, 3).map((c) => c.text).join('；'),
+      hasMetrics: true,
+      split: false,
+      vetoed: false,
+      dominantStance,
+      dominantRatio,
+      focusRatio: dominantRatio,
+    }
+  }
+
+  // 无赞数分支
+  if (pinnedItem && pinnedAlignedOthers.length >= 2) {
+    const summary = (consensusResult?.enabled && consensusResult?.consensus?.summary)
+      ? consensusResult.consensus.summary
+      : [pinnedItem, ...pinnedAlignedOthers].slice(0, 3).map((c) => c.text).join('；')
+    return {
+      grade: 'strong',
+      reason: 'no_metrics_author_pinned_aligned',
+      validCount,
+      validComments: annotated,
+      summary,
+      hasMetrics: false,
+      split: false,
+      vetoed: false,
+      dominantStance: pinnedStance === 'con' ? 'con' : 'pro',
+      dominantRatio: 1,
+      focusRatio: 1,
+    }
+  }
+
+  // 计算聚焦同一笑点的最大连通聚类（基于非停用 2-gram 共现且不跨 pro/con 冲突）
+  const tokenSets = annotated.map((c) => extractFocusTokens(c.text))
+  const visited = new Set()
+  let bestCluster = []
+  for (let i = 0; i < annotated.length; i += 1) {
+    if (visited.has(i) || annotated[i].stanceGroup === 'neutral') continue
+    const queue = [i]
+    const cluster = []
+    visited.add(i)
+    while (queue.length) {
+      const cur = queue.shift()
+      cluster.push(annotated[cur])
+      for (let j = 0; j < annotated.length; j += 1) {
+        if (visited.has(j) || annotated[j].stanceGroup === 'neutral') continue
+        const sA = annotated[cur].stanceGroup
+        const sB = annotated[j].stanceGroup
+        if ((sA === 'pro' && sB === 'con') || (sA === 'con' && sB === 'pro')) continue
+        let overlap = false
+        for (const tok of tokenSets[cur]) {
+          if (tokenSets[j].has(tok)) { overlap = true; break }
+        }
+        if (overlap) {
+          visited.add(j)
+          queue.push(j)
+        }
+      }
+    }
+    if (cluster.length > bestCluster.length) bestCluster = cluster
+  }
+  const focusRatio = validCount > 0 ? Number((bestCluster.length / validCount).toFixed(4)) : 0
+  if (validCount >= 4 && focusRatio >= 0.75) {
+    const summary = bestCluster.slice(0, 3).map((c) => c.text).join('；')
+    return {
+      grade: 'strong',
+      reason: 'no_metrics_focused_cluster',
+      validCount,
+      validComments: annotated,
+      summary,
+      hasMetrics: false,
+      split: false,
+      vetoed: false,
+      dominantStance: proW >= conW ? 'pro' : 'con',
+      dominantRatio: focusRatio,
+      focusRatio,
+    }
+  }
+
+  return {
+    grade: 'weak',
+    reason: validCount <= 2 ? 'few_valid_comments' : 'no_metrics_dispersed',
+    validCount,
+    validComments: annotated,
+    summary: annotated.slice(0, 3).map((c) => c.text).join('；'),
+    hasMetrics: false,
+    split: false,
+    vetoed: false,
+    dominantStance: proW >= conW ? 'pro' : 'con',
+    dominantRatio: focusRatio,
+    focusRatio,
+  }
+}
+
 module.exports = {
   isLowInfoOrFillerComment,
+  isWaterCommentForGrade,
   normalizeCommentItem,
   evaluateCommentConsensus,
   arbitrateVisualAndConsensus,
+  gradeCommentSignals,
 }

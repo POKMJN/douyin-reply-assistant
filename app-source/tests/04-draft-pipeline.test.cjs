@@ -561,14 +561,14 @@ test('双消息防幻觉：打招呼类消息（[嗨]）即使配置了100%双�
   assert.equal(calls.length, 1, '只调用一次主生成，不调用追发')
 })
 
-test('视频防幻觉：评论归纳必须绑定视频标题和文案作为第一基准', async () => {
+test('视频防幻觉：评论归纳不再绑定标题和文案，只依据评论且禁把猜测当事实', async () => {
   const calls = []
   const { ai, storage } = makeService({
     responses: [
       // 第一次：summarizeComments 调用返回摘要
-      '晒麦场上小孩撞三轮车哭闹，场面搞笑又让人心疼',
+      '大家觉得场面挺让人心疼又有点好笑',
       // 第二次：主回复生成
-      '笑死我了，这下撞结实了',
+      '小孩那一下看着也太疼了吧',
     ],
     onCall: (record) => calls.push(record),
   })
@@ -577,21 +577,22 @@ test('视频防幻觉：评论归纳必须绑定视频标题和文案作为第�
     mediaKind: 'video',
     videoPageTitle: '原声视频来一下...#小麦晾晒现场',
     videoPageDescription: '晒麦子小孩撞三轮车',
-    videoComments: ['叫声听着都疼，赶紧断电啊', '太吓人了吧', '哈哈哈哈'],
+    videoComments: ['叫声听着都疼，赶紧断电啊', '太吓人了吧', '这么撞一下看着都疼'],
   }
   const result = await ai.draft({ contact: makeContact(), incoming: '[视频]', videoFrames: media })
   assert.equal(result.ok, true)
   assert.equal(calls.length, 2)
   const summaryCall = calls[0]
   const summaryPrompt = JSON.stringify(summaryCall.messages)
-  assert.ok(summaryPrompt.includes('小麦晾晒现场'), '评论摘要 prompt 必须包含标题事实锚点')
-  assert.ok(summaryPrompt.includes('必须以【视频标题】和【视频文案】为第一事实依据'), '包含防幻觉铁律')
+  assert.equal(summaryPrompt.includes('小麦晾晒现场'), false, '评论摘要 prompt 不得再包含标题')
+  assert.equal(summaryPrompt.includes('晒麦子小孩撞三轮车'), false, '评论摘要 prompt 不得再包含文案')
+  assert.ok(summaryPrompt.includes('不得以任何标题或作者名作为依据'), '包含标题退出依据铁律')
 })
 
-test('空白/低信息媒体隔离：无帧无评论的图集注入独立作品隔离提示，防止被上一轮旧游戏话题污染', async () => {
+test('空白/低信息媒体隔离：纯无信号图集静默跳过，有弱评论图集注入独立作品隔离提示且不注入标题', async () => {
   const calls = []
   const { ai } = makeService({
-    responses: ['这个直接看懵了'],
+    responses: ['这波输得确实挺憋屈呀'],
     onCall: (record) => calls.push(record),
   })
   const contact = makeContact({
@@ -605,18 +606,32 @@ test('空白/低信息媒体隔离：无帧无评论的图集注入独立作品�
       mediaLog: [],
     },
   })
-  const media = {
+  const emptyMedia = {
     mediaKind: 'album',
     videoPageTitle: '0-8惨败',
     videoComments: [],
     frames: [],
   }
-  const result = await ai.draft({ contact, incoming: '分享[图集]', videoFrames: media })
+  const skippedRes = await ai.draft({ contact, incoming: '分享[图集]', videoFrames: emptyMedia })
+  assert.equal(skippedRes.ok, true)
+  assert.equal(skippedRes.skipped, true)
+  assert.equal(skippedRes.noSignalSkipped, true)
+  assert.equal(calls.length, 0, '纯无信号图集首轮应静默跳过不调模型')
+
+  const weakCommentMedia = {
+    mediaKind: 'album',
+    videoPageTitle: '0-8惨败',
+    videoComments: ['这波输得也太离谱了'],
+    frames: [],
+  }
+  const result = await ai.draft({ contact: makeContact({ learning: contact.learning }), incoming: '分享[图集]', videoFrames: weakCommentMedia })
   assert.equal(result.ok, true)
+  assert.equal(result.skipped, undefined)
   const chatCall = calls[0]
   const chatPrompt = JSON.stringify(chatCall.messages)
   assert.ok(chatPrompt.includes('全新'), '必须注入隔离提示，防止旧话题污染')
   assert.ok(chatPrompt.includes('严禁旧话题污染与反向喝彩'), '系统提示词包含严禁反向喝彩要求')
+  assert.equal(chatPrompt.includes('0-8惨败'), false, 'prompt 不得注入作品标题')
 })
 
 

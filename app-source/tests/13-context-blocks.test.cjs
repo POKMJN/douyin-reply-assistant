@@ -47,13 +47,13 @@ test('上下文含视频：超过 3 天的视频不再进上下文', () => {
   assert.ok(prompt.includes('昨天的视频'), '3 天内的条目保留')
 })
 
-test('上下文含视频：本轮媒体入参（标题/描述/评论/理解结果）会全量注入', () => {
+test('上下文含视频：本轮媒体入参（评论/理解结果）会全量注入，标题与描述不再注入', () => {
   const contact = contactWith({})
   const media = { videoPageTitle: '三步搞定黄金蛋炒饭', videoPageDescription: '隔夜饭是关键', videoComments: ['第一次做没糊', '隔夜饭真的好用'] }
   const messages = buildChatMessages(contact, '看看这个', media, '这条视频在教蛋炒饭')
   const text = JSON.stringify(messages)
-  assert.ok(text.includes('三步搞定黄金蛋炒饭'), '标题要进')
-  assert.ok(text.includes('隔夜饭是关键'), '描述要进')
+  assert.equal(text.includes('三步搞定黄金蛋炒饭'), false, '标题不再进回复生成上下文')
+  assert.equal(text.includes('隔夜饭是关键'), false, '描述不再进回复生成上下文')
   assert.ok(text.includes('第一次做没糊'), '评论要进')
   assert.ok(text.includes('这条视频在教蛋炒饭'), '视频理解结果要进')
 })

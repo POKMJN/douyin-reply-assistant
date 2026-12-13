@@ -389,16 +389,16 @@ const normalizeStructuredComments = (items = [], limit = 5) => {
     const text = String(item.text || item.comment_text || item.content || '').replace(/\s+/g, ' ').trim().slice(0, 180)
     if (text.length < 2 || seen.has(text)) continue
     seen.add(text)
-    const rawDigg = item.diggCount ?? item.digg_count
+    const rawDigg = item.diggCount ?? item.digg_count ?? item.likeCount ?? item.like_count ?? item.likes
     const hasDigg = rawDigg !== undefined && rawDigg !== null && Number.isFinite(Number(rawDigg))
-    const authorId = String(item.authorId ?? item.secUid ?? item.sec_uid ?? item.userId ?? item.user_id ?? '').trim()
+    const authorId = String(item.authorId ?? item.secUid ?? item.sec_uid ?? item.userId ?? item.user_id ?? item.uid ?? '').trim()
     out.push({
       text,
       ...(hasDigg ? { diggCount: Math.max(0, Math.floor(Number(rawDigg))) } : {}),
       ...(authorId ? { authorId } : {}),
-      isTop: Boolean(item.isTop ?? item.stickLabel ?? item.stick_label ?? item.isPinned ?? item.pinned),
-      isAuthor: Boolean(item.isAuthor ?? item.is_author ?? item.authorReply),
-      isAuthorDigged: Boolean(item.isAuthorDigged ?? item.is_author_digged ?? item.authorDigged ?? item.isAuthorLiked),
+      isTop: Boolean(item.isTop ?? item.stickLabel ?? item.stick_label ?? item.isPinned ?? item.pinned ?? item.top),
+      isAuthor: Boolean(item.isAuthor ?? item.is_author ?? item.authorReply ?? item.isAuthorReply),
+      isAuthorDigged: Boolean(item.isAuthorDigged ?? item.is_author_digged ?? item.authorDigged ?? item.isAuthorLiked ?? item.authorLiked),
     })
     if (out.length >= max) break
   }
@@ -407,12 +407,15 @@ const normalizeStructuredComments = (items = [], limit = 5) => {
 
 const normalizeCommentContext = (value = {}, limit = 5) => {
   const source = value && typeof value === 'object' ? value : {}
-  const comments = (Array.isArray(source.comments) ? source.comments : Array.isArray(source.videoComments) ? source.videoComments : [])
+  const structuredComments = normalizeStructuredComments(source.structuredComments, limit)
+  const rawCommentsList = Array.isArray(source.comments)
+    ? source.comments
+    : (Array.isArray(source.videoComments) ? source.videoComments : structuredComments.map((item) => item.text))
+  const comments = rawCommentsList
     .map((item) => String(item || '').replace(/\s+/g, ' ').trim())
     .filter((item) => item.length >= 2)
     .filter((item, index, list) => list.indexOf(item) === index)
     .slice(0, Math.max(0, Math.min(50, Math.floor(Number(limit) || 0))))
-  const structuredComments = normalizeStructuredComments(source.structuredComments, limit)
   const rawTitle = String(source.title || source.videoPageTitle || '').replace(/\s+/g, ' ').trim().slice(0, 120)
   const rawDesc = String(source.description || source.videoPageDescription || '').replace(/\s+/g, ' ').trim().slice(0, 500)
   const badMeta = /^(?:发表评论|写评论|输入评论|登录|扫码|打开抖音|点击查看|分享|收藏|点赞|展开|收起|回复|查看更多|全部评论|暂无评论|相关搜索|搜索|广告|举报)$/i
@@ -751,18 +754,27 @@ function discoveryPlayerInfo() {
     const area = Math.max(0, r.width) * Math.max(0, r.height)
     if (!best || area > best.area) best = { v, area, r }
   }
-  if (!best || best.area < 20000) return { hasVideo: false }
+  if (!best) {
+    return { hasVideo: false, playerFound: false, rectArea: 0, readyState: 0, duration: 0, videoWidth: 0, videoHeight: 0 }
+  }
   const r = best.r
+  const area = Math.round(best.area)
+  const hasVideo = area >= 8000 && r.width >= 80 && r.height >= 80
   const x = Math.max(0, Math.floor(r.x))
   const y = Math.max(0, Math.floor(r.y))
   return {
-    hasVideo: true,
+    hasVideo,
+    playerFound: true,
+    rectArea: area,
+    readyState: Number(best.v.readyState) || 0,
     duration: Number(best.v.duration) || 0,
-    rect: {
+    videoWidth: Number(best.v.videoWidth) || 0,
+    videoHeight: Number(best.v.videoHeight) || 0,
+    rect: hasVideo ? {
       x, y,
       width: Math.max(1, Math.min(Math.ceil(r.width), window.innerWidth - x)),
       height: Math.max(1, Math.min(Math.ceil(r.height), window.innerHeight - y)),
-    },
+    } : null,
   }
 }
 
@@ -1392,31 +1404,95 @@ class DouyinService {
   // 图文：从详情 API 数据层取 aweme.images 全量原图直链（首图只当引子，事实看后续图）。
   // 拿不到就诚实返回空，绝不回头截气泡封面凑数。
   async captureDiscoveryMediaFrames(win, awemeId, maxFrames = 2) {
-    const empty = { frames: [], labels: [], decoded: 0, albumDataUrls: [], albumLabels: [], albumCount: 0 }
+    const emptyDiag = {
+      playerFound: false,
+      hasVideo: false,
+      readyState: 0,
+      duration: 0,
+      rectArea: 0,
+      attempts: 0,
+      seekAttempts: 0,
+      seekSucceeded: 0,
+      seekFailed: 0,
+      albumCount: 0,
+      albumDownloaded: 0,
+      decodedFrames: 0,
+      reason: '',
+    }
+    const empty = { frames: [], labels: [], decoded: 0, albumDataUrls: [], albumLabels: [], albumCount: 0, diag: { ...emptyDiag } }
     if (!win || win.isDestroyed()) return empty
     const frameLimit = Math.max(1, Math.min(4, Math.floor(Number(maxFrames) || 0)))
     try {
       const pageUrl = String(win.webContents.getURL() || '')
       const isNotePage = /\/note\//i.test(pageUrl)
-      const player = await win.webContents.executeJavaScript(`(${discoveryPlayerInfo.toString()})()`).catch(() => null)
-      if (!isNotePage && player?.hasVideo) {
+      const initialId = pageUrl.match(/(?:modal_id=|\/(?:video|note)\/)(\d+)/)?.[1] || ''
+      if (awemeId && initialId && initialId !== awemeId) {
+        return { ...empty, diag: { ...emptyDiag, reason: 'aweme_id_mismatch' } }
+      }
+
+      let player = null
+      let attempts = 0
+      if (!isNotePage) {
+        const deadline = Date.now() + 4000
+        while (attempts < 9) {
+          attempts += 1
+          const currentId = String(win.webContents.getURL() || '').match(/(?:modal_id=|\/(?:video|note)\/)(\d+)/)?.[1] || ''
+          if (awemeId && currentId && currentId !== awemeId) {
+            return { ...empty, diag: { ...emptyDiag, attempts, reason: 'aweme_id_mismatch' } }
+          }
+          player = await win.webContents.executeJavaScript(`(${discoveryPlayerInfo.toString()})()`).catch(() => null)
+          if (player?.hasVideo && (player.readyState >= 2 || player.duration > 0 || player.videoWidth > 0)) break
+          if (Date.now() >= deadline) break
+          await sleep(450)
+          if (win.isDestroyed()) return empty
+        }
+      }
+
+      const diag = {
+        ...emptyDiag,
+        playerFound: Boolean(player?.playerFound || player?.hasVideo),
+        hasVideo: Boolean(player?.hasVideo),
+        readyState: Number(player?.readyState || 0),
+        duration: Number(player?.duration || 0),
+        rectArea: Number(player?.rectArea || 0),
+        attempts,
+      }
+
+      if (!isNotePage && player?.hasVideo && player?.rect) {
         const ratios = player.duration > 0 && player.duration < 2 ? [0.5] : [0.4, 0.75]
         const frames = []
         const labels = []
         for (const ratio of ratios.slice(0, frameLimit)) {
           // 每帧都重新确认页面还停在目标作品上，严防切到推荐流张冠李戴
           const currentId = String(win.webContents.getURL() || '').match(/(?:modal_id=|\/(?:video|note)\/)(\d+)/)?.[1] || ''
-          if (awemeId && currentId && currentId !== awemeId) break
-          const seeked = await Promise.race([
-            win.webContents.executeJavaScript(`(${discoverySeekTo.toString()})(${ratio})`).catch(() => false),
-            sleep(1500).then(() => false),
-          ])
+          if (awemeId && currentId && currentId !== awemeId) {
+            diag.reason = 'aweme_id_mismatch_during_seek'
+            break
+          }
+          let seeked = false
+          for (let seekTry = 0; seekTry < 2; seekTry += 1) {
+            diag.seekAttempts += 1
+            seeked = await Promise.race([
+              win.webContents.executeJavaScript(`(${discoverySeekTo.toString()})(${ratio})`).catch(() => false),
+              sleep(1500).then(() => false),
+            ])
+            if (seeked) {
+              diag.seekSucceeded += 1
+              break
+            }
+            diag.seekFailed += 1
+            if (seekTry === 0) {
+              await sleep(250)
+              if (win.isDestroyed()) break
+            }
+          }
           if (!seeked) continue
           await sleep(50)
           if (win.isDestroyed()) break
           const image = await win.webContents.capturePage(player.rect).catch(() => null)
           if (!image || image.isEmpty()) continue
           const size = image.getSize()
+          if (size.width < 60 || size.height < 60) continue
           const scale = Math.min(1, 640 / size.width, 640 / size.height)
           const resized = scale < 1 ? image.resize({ width: Math.max(1, Math.round(size.width * scale)), height: Math.max(1, Math.round(size.height * scale)), quality: 'good' }) : image
           const dataUrl = `data:image/jpeg;base64,${resized.toJPEG(58).toString('base64')}`
@@ -1425,10 +1501,16 @@ class DouyinService {
             labels.push(ratio === 0.4 ? '正片帧@40%（起因铺垫）' : ratio === 0.75 ? '正片帧@75%（反转/结局）' : '正片帧@50%')
           }
         }
-        if (frames.length) return { ...empty, frames, labels, decoded: frames.length, durationSec: Number(player.duration) || 0 }
+        diag.decodedFrames = frames.length
+        if (frames.length) {
+          diag.reason = 'video_frames_ok'
+          return { ...empty, frames, labels, decoded: frames.length, durationSec: Number(player.duration) || 0, diag }
+        }
       }
+
       const album = await win.webContents.executeJavaScript(`(${discoveryAlbumImages.toString()})(${JSON.stringify(String(awemeId || ''))})`).catch(() => null)
       const allUrls = Array.isArray(album?.urls) ? album.urls : []
+      diag.albumCount = allUrls.length
       if (allUrls.length) {
         const indexes = allUrls.length <= 4
           ? allUrls.map((_, i) => i)
@@ -1439,16 +1521,25 @@ class DouyinService {
           const dataUrl = await this.downloadMediaImage(allUrls[index]).catch(() => null)
           if (dataUrl) {
             albumDataUrls.push(dataUrl)
-            albumLabels.push(index === 0 ? `图片${index + 1}（封面/起始）` : `图片${index + 1}（共${allUrls.length}张）`)
+            albumLabels.push(index === 0 ? `图集原图${index + 1}（封面/起始，来源:aweme_images_data）` : `图集原图${index + 1}（共${allUrls.length}张，来源:aweme_images_data）`)
           }
         }
-        if (albumDataUrls.length) return { ...empty, albumDataUrls, albumLabels, albumCount: allUrls.length, albumImageUrls: allUrls }
-        return { ...empty, albumCount: allUrls.length, albumImageUrls: allUrls }
+        diag.albumDownloaded = albumDataUrls.length
+        if (albumDataUrls.length) {
+          diag.reason = 'album_images_ok'
+          return { ...empty, albumDataUrls, albumLabels, albumCount: allUrls.length, albumImageUrls: allUrls, diag }
+        }
+        diag.reason = 'album_download_failed'
+        return { ...empty, albumCount: allUrls.length, albumImageUrls: allUrls, diag }
       }
-      if (!isNotePage && player?.hasVideo && Number(player.duration) > 0) return { ...empty, durationSec: Number(player.duration) }
-      return empty
-    } catch {
-      return empty
+      if (!isNotePage && player?.hasVideo && Number(player.duration) > 0) {
+        diag.reason = diag.seekFailed > 0 ? 'video_seek_failed' : 'video_capture_empty'
+        return { ...empty, durationSec: Number(player.duration), diag }
+      }
+      diag.reason = diag.reason || (isNotePage ? 'note_no_album_urls' : (diag.playerFound ? 'player_not_ready_or_small' : 'no_player_no_album'))
+      return { ...empty, diag }
+    } catch (error) {
+      return { ...empty, diag: { ...emptyDiag, reason: error?.message || 'capture_exception' } }
     }
   }
 
@@ -1534,6 +1625,30 @@ class DouyinService {
       let discoveryMedia = null
       if (hasShareUrl && Number(options.maxFrames) > 0) {
         discoveryMedia = await this.captureDiscoveryMediaFrames(win, targetAwemeId, Number(options.maxFrames)).catch(() => null)
+        let retried = false
+        if (!discoveryMedia || ((discoveryMedia.decoded || 0) === 0 && !(discoveryMedia.albumDataUrls?.length))) {
+          retried = true
+          await sleep(800)
+          if (!win.isDestroyed()) {
+            discoveryMedia = await this.captureDiscoveryMediaFrames(win, targetAwemeId, Number(options.maxFrames)).catch(() => discoveryMedia)
+          }
+        }
+        const diag = discoveryMedia?.diag || {}
+        this.log('video_discovery_diag', `公开页媒体捕获诊断：${name}`, {
+          name,
+          awemeId: targetAwemeId,
+          retried,
+          ok: Boolean(discoveryMedia && ((discoveryMedia.decoded || 0) > 0 || discoveryMedia.albumDataUrls?.length)),
+          playerFound: Boolean(diag.playerFound),
+          duration: Number(diag.duration || discoveryMedia?.durationSec || 0),
+          rectArea: Number(diag.rectArea || 0),
+          seekAttempts: Number(diag.seekAttempts || 0),
+          seekSucceeded: Number(diag.seekSucceeded || 0),
+          seekFailed: Number(diag.seekFailed || 0),
+          albumCount: Number(diag.albumCount ?? discoveryMedia?.albumCount ?? 0),
+          attempts: Number(diag.attempts || 0),
+          reason: diag.reason || '',
+        })
         if (discoveryMedia && (discoveryMedia.decoded > 0 || discoveryMedia.albumDataUrls.length)) {
           this.log('video_discovery_frames', `已在公开页捕获 ${name} 的正片证据`, {
             name,
@@ -1662,17 +1777,17 @@ class DouyinService {
               const text = normalize(item?.text || item?.comment_text || item?.content || '', 180)
               if (text.length >= 2 && !apiComments.includes(text)) {
                 apiComments.push(text)
-                const rawDigg = item?.digg_count ?? item?.diggCount
+                const rawDigg = item?.digg_count ?? item?.diggCount ?? item?.like_count ?? item?.likeCount ?? item?.likes
                 const hasDigg = rawDigg !== undefined && rawDigg !== null && Number.isFinite(Number(rawDigg))
-                const authorId = String(item?.user?.sec_uid || item?.user?.uid || item?.sec_uid || item?.user_id || '').trim()
+                const authorId = String(item?.user?.sec_uid || item?.user?.uid || item?.sec_uid || item?.user_id || item?.uid || '').trim()
                 const labelText = String(item?.label_text || (Array.isArray(item?.label_list) ? item.label_list.map((l) => l?.text || l?.label_text || '').join(' ') : '') || '')
                 apiStructuredComments.push({
                   text,
                   ...(hasDigg ? { diggCount: Math.max(0, Math.floor(Number(rawDigg))) } : {}),
                   ...(authorId ? { authorId } : {}),
-                  isTop: Boolean(item?.stick_label || item?.is_top || item?.top),
-                  isAuthor: Boolean(item?.is_author || item?.author_reply || /作者/.test(labelText)),
-                  isAuthorDigged: Boolean(item?.is_author_digged || item?.author_digged),
+                  isTop: Boolean(item?.stick_label || item?.is_top || item?.top || item?.is_pinned || item?.pinned),
+                  isAuthor: Boolean(item?.is_author || item?.author_reply || item?.is_author_reply || /作者/.test(labelText)),
+                  isAuthorDigged: Boolean(item?.is_author_digged || item?.author_digged || item?.is_author_liked || item?.author_liked),
                 })
               }
               if (apiComments.length >= limit) break
@@ -2728,10 +2843,16 @@ class DouyinService {
         frames.push(...discoveryMedia.frames)
         frameLabels = discoveryMedia.labels || []
         decodedVideoFrames = discoveryMedia.decoded || discoveryMedia.frames.length
-      } else if (!media.isVideo && discoveryMedia.albumDataUrls?.length) {
+      } else if (discoveryMedia.albumDataUrls?.length) {
         frames.push(...discoveryMedia.albumDataUrls)
-        frameLabels = discoveryMedia.albumLabels || []
+        frameLabels = (discoveryMedia.albumLabels && discoveryMedia.albumLabels.length)
+          ? discoveryMedia.albumLabels
+          : discoveryMedia.albumDataUrls.map((_, idx) => `图集原图${idx + 1}（来源:aweme_images_data）`)
         albumImageCount = discoveryMedia.albumCount || discoveryMedia.albumDataUrls.length
+      } else if (discoveryMedia.frames?.length) {
+        frames.push(...discoveryMedia.frames)
+        frameLabels = discoveryMedia.labels || []
+        decodedVideoFrames = discoveryMedia.decoded || discoveryMedia.frames.length
       }
     }
     if (recognition.publicPageOnly === true) {
@@ -2754,6 +2875,9 @@ class DouyinService {
       const headers = await this.mediaRequestHeaders(media.videoUrl, win).catch(() => ({}))
       videoPath = await cacheIncomingVideoFile(media.videoUrl, headers, { awemeId }).catch(() => '')
     }
+    const isAlbumFallback = decodedVideoFrames === 0 && albumImageCount > 0
+    const resolvedMediaKind = isAlbumFallback ? 'album' : (media.isVideo ? 'video' : 'media')
+    const resolvedDetectedVideo = isAlbumFallback ? false : media.isVideo
     const result = normalizeCapturedMedia({
       ...mergedCommentMeta,
       ...audioMeta,
@@ -2767,9 +2891,9 @@ class DouyinService {
       ...(images ? { images } : {}),
       ...(videoPath ? { videoPath } : {}),
       isCover: false,
-      mediaKind: media.isVideo ? 'video' : 'media',
-      detectedVideo: media.isVideo,
-      videoReady: media.isVideo && decodedVideoFrames > 0,
+      mediaKind: resolvedMediaKind,
+      detectedVideo: resolvedDetectedVideo,
+      videoReady: resolvedDetectedVideo && decodedVideoFrames > 0,
       decodedVideoFrames,
       videoAddressFound: Boolean(media.videoUrl),
       videoPageUrlFound: Boolean(media.shareUrl || mergedCommentMeta.videoPageUrlFound),
@@ -4013,8 +4137,8 @@ class DouyinService {
               this.markIncomingConsumed(item)
               return 'consumed'
             }
-            useMediaForReply = false
-            this.log('media_text_fallback', `${contact.name} 媒体画面未捕获，按聊天上下文语境回复`, { name: contact.name, mediaKind })
+            if (!mediaCapture.mediaKind && mediaKind) mediaCapture = { ...mediaCapture, mediaKind }
+            this.log('media_no_signal_handoff', `${contact.name} 媒体无画面无口播无评论，交由无信号跳过/兜底策略判定`, { name: contact.name, mediaKind })
           }
         }
         aiDraft = await this.ai.draft({ contact: enhancedContact, incoming: contact.preview, incomingMeta: timeMeta, videoFrames: useMediaForReply ? buildDraftMediaPayload(mediaCapture) : undefined })
@@ -4038,7 +4162,7 @@ class DouyinService {
     if (replyText) {
       try {
         const mediaKindForReply = mediaPreviewKind(contact.preview)
-        if (mediaKindForReply && isUnavailableMediaReply(replyText)) {
+        if (mediaKindForReply && !aiDraft?.honestNoSignalFallback && isUnavailableMediaReply(replyText)) {
           this.log('ai_reply_rejected', `${contact.name} 的媒体回复已拦截`, { name: contact.name, mediaKind: mediaKindForReply, text: replyText, reason: 'unavailable_media_reply' })
           this.markIncomingConsumed(item)
           return 'consumed'
@@ -4081,8 +4205,8 @@ class DouyinService {
         return defer('send_error', 60 * 1000) // 不消费，下轮重试
       }
     }
-    if (aiAttempted && aiDraft?.rejected === true) {
-      // 拒发不重试：同一输入重试大概率产出同类内容，直接消费消息（宁可不说）
+    if (aiAttempted && (aiDraft?.rejected === true || aiDraft?.noSignalSkipped === true || aiDraft?.aborted === true)) {
+      // 拒发或无信号跳过不重试：直接消费消息
       this.markIncomingConsumed(item)
       return 'consumed'
     }
@@ -4346,4 +4470,4 @@ class DouyinService {
     if (this.discoveryWindow && !this.discoveryWindow.isDestroyed()) this.discoveryWindow.destroy()
   }
 }
-module.exports = { AUTOMATION_POLL_MS, DouyinService, appendHistoryMessage, buildDraftMediaPayload, cacheIncomingVideoFile, cleanBurstDuplicateBlocks, computePollDelay, diffVisibleMessageHistory, humanReplyDelay, conversationTimeMeta, dailySparkMessage, extractConversationPreview, extractConversationTimeLabel, extractPublicCommentItemText, extractReactAwemeId, extractStreakCount, hasPublicMediaContext, hasReplyablePreviewText, isConversationTargetMatch, isUnavailableMediaReply, isVideoPreview, mediaPreviewKind, mergeMessageHistory, mergePublicMediaContext, normalizeCapturedMedia, normalizeCommentContext, normalizeVisibleMediaContext, normalizeVideoRecognitionMode, pickLatestChatMessageRole, resolveConversationSentAt, resolveSparkTask, shouldDeferConsumptionOnFromMe, shouldUseVideoFrameFallback, videoRecognitionOptions, shouldSleepChatWindow }
+module.exports = { AUTOMATION_POLL_MS, DouyinService, appendHistoryMessage, buildDraftMediaPayload, cacheIncomingVideoFile, cleanBurstDuplicateBlocks, computePollDelay, diffVisibleMessageHistory, humanReplyDelay, conversationTimeMeta, dailySparkMessage, extractConversationPreview, extractConversationTimeLabel, extractPublicCommentItemText, extractReactAwemeId, extractStreakCount, hasPublicMediaContext, hasReplyablePreviewText, isConversationTargetMatch, isUnavailableMediaReply, isVideoPreview, mediaPreviewKind, mergeMessageHistory, mergePublicMediaContext, normalizeCapturedMedia, normalizeCommentContext, normalizeStructuredComments, normalizeVisibleMediaContext, normalizeVideoRecognitionMode, pickLatestChatMessageRole, resolveConversationSentAt, resolveSparkTask, shouldDeferConsumptionOnFromMe, shouldUseVideoFrameFallback, videoRecognitionOptions, shouldSleepChatWindow }
