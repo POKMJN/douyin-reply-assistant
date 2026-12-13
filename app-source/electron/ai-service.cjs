@@ -1138,6 +1138,7 @@ function buildChatPrompt(contact, incoming = '', skills = [], { media = null, me
   const learning = {
     ...rawLearning,
     facts: filterActiveFacts(rawLearning.facts, now),
+    mediaLog: (Array.isArray(rawLearning.mediaLog) ? rawLearning.mediaLog : []).filter((item) => !isMetadataOnlyMediaSummary(item?.summary || '')),
   }
   const examples = Array.isArray(profile.examples) ? profile.examples.map((item) => String(item).trim()).filter(Boolean) : []
   const contactInfo = {
@@ -1343,12 +1344,17 @@ function buildChatMessages(contact, incoming, media, mediaAnalysis = '', skills 
     commentText = `热评参考（感受视频笑点与氛围，勿直接引用具体评论或提评论区）：${commentsList.map((item, index) => `${index + 1}. ${String(item).slice(0, 40)}`).join(' / ')}\n`
   }
   const publicInfoText = publicInfo ? `视频公开页信息：${publicInfo}\n` : ''
-  const hasMediaContext = frames.length > 0 || Boolean(analysis) || Boolean(media?.audioTranscript) || Boolean(publicInfoText) || Boolean(commentText)
+  const isMetadataOnly = Boolean(options?.metadataOnly)
+  const hasMediaContext = isMetadataOnly || frames.length > 0 || Boolean(analysis) || Boolean(media?.audioTranscript) || Boolean(publicInfoText) || Boolean(commentText)
   const isLowInfoMedia = hasMediaContext && frames.length === 0 && !analysis && commentsList.length === 0
-  const lowInfoNotice = isLowInfoMedia ? '注意：本次分享缺少详细画面与评论，这是一个全新的独立作品，与历史聊天话题无直接关联。绝对不要沿用上一轮旧话题或旧游戏内容，必须根据当前作品标题/文案保守简短回应。\n' : ''
+  const lowInfoNotice = isMetadataOnly
+    ? '注意：本次分享仅获取到平台作者/日期/点赞元数据，未解码出画面、口播或评论内容。严禁把作者名或标题词当作风景、地点或剧情去夸赞/展开，禁止对作品内容作任何具体断言；只允许发一句不含内容主张的简短反应（如“先收着了，晚点再看”）或输出 [不回复]。\n'
+    : (isLowInfoMedia ? '注意：本次分享缺少详细画面与评论，这是一个全新的独立作品，与历史聊天话题无直接关联。绝对不要沿用上一轮旧话题或旧游戏内容，必须根据当前作品标题/文案保守简短回应。\n' : '')
   const frameLabelsLine = Array.isArray(media?.frameLabels) && media.frameLabels.length ? `画面顺序：${media.frameLabels.join('；')}。视频两帧冲突时以 75% 结局帧为准。\n` : ''
   const frameNote = !frames.length
-    ? '结合能确认的文案情境自然接话；注意聚焦画面真实生活感与第一反应，不要生硬背诵标题或话题标签，更不要声称未加载或要求对方截图。'
+    ? (isMetadataOnly
+        ? '仅存在作者/发布时间等平台元数据，严禁猜测画面、风景或剧情，只发不含内容主张的安全短反应或 [不回复]。'
+        : '结合能确认的文案情境自然接话；注意聚焦画面真实生活感与第一反应，不要生硬背诵标题或话题标签，更不要声称未加载或要求对方截图。')
     : media?.isCover
       ? '以下图片只是封面海报（低置信度，仅供参考），不可作为正片剧情依据，绝对禁止按封面的人物表情、动作或大字脑补剧情。结合能确认的文案与评论情境自然接话。'
       : media?.captureSource === 'aweme_images_data'
@@ -1647,6 +1653,875 @@ function pickSparkFallbackGreeting(nowMs = Date.now()) {
   return '晚上好呀，忙了一天早点歇着别熬太晚'
 }
 
+// ---- v1.3.3 元数据-only 视频判定与内容断言拦截 ----
+const DOUYIN_METADATA_BOILERPLATE_RE = /(?:在抖音记录美好生活(?:\d{6,8})?|于\s*20\d{6}\s*发布在抖音|已经收获了\s*\d+\s*个喜欢)/
+
+function stripDouyinMetadataBoilerplate(raw) {
+  return String(raw || '')
+    .replace(/^视频内容与氛围[：:]\s*/g, '')
+    .replace(/(?:^|[；;,，\s])(?:标题|文案)[：:]\s*/g, ' ')
+    .replace(/[^\s；;，,]+在抖音记录美好生活(?:\d{6,8})?/g, ' ')
+    .replace(/[^\s；;，,-]+于\s*20\d{6}\s*发布在抖音/g, ' ')
+    .replace(/已经收获了\s*\d+\s*个喜欢/g, ' ')
+    .replace(/[-—–\s，,；;。！!？?·•|()（）【】[\]""''‘’“”《》#]+/g, ' ')
+    .trim()
+}
+
+function isMetadataOnlyMediaSummary(input, extra = {}) {
+  const isObj = Boolean(input && typeof input === 'object')
+  const rawSummary = isObj
+    ? String(input.summary || input.text || input.analysisText || '').trim()
+    : String(input || '').trim()
+  const title = String((isObj ? (input.title ?? input.videoPageTitle) : extra?.title) || '').trim()
+  const description = String((isObj ? (input.description ?? input.videoPageDescription) : extra?.description) || '').trim()
+  const frames = isObj && Array.isArray(input.frames) ? input.frames : (Array.isArray(extra?.frames) ? extra.frames : [])
+  const audioTranscript = String((isObj ? input.audioTranscript : extra?.audioTranscript) || '').trim()
+  const comments = isObj && Array.isArray(input.comments) ? input.comments : (Array.isArray(extra?.comments) ? extra.comments : [])
+
+  if (frames.length > 0 || countEffectiveAsrChars(audioTranscript) >= 5) return false
+  if (comments.some((c) => !isLowInfoComment(typeof c === 'string' ? c : (c?.text || '')))) return false
+
+  const body = rawSummary.replace(/^视频内容与氛围[：:]\s*/, '').trim()
+  if (body && /(?:口播[：:]|【内容类型】|【时间线概括】|【可确认的关键细节】)/.test(body)) return false
+
+  const combinedMeta = body || [
+    title ? `标题：${title}` : '',
+    description ? `文案：${description}` : '',
+  ].filter(Boolean).join('；')
+  if (!combinedMeta) return false
+
+  const hasBoilerplate = DOUYIN_METADATA_BOILERPLATE_RE.test(combinedMeta)
+  const isTitleDescOnlyShape = /^(?:标题[：:][^；;\n]*(?:[；;,，]\s*文案[：:][^；;\n]*)?|文案[：:][^；;\n]*)$/.test(combinedMeta)
+
+  if (hasBoilerplate) {
+    // 平台自动填充样板（如「冰岛在抖音记录美好生活20261211；文案：冰岛于20261211发布在抖音，已经收获了35个喜欢」）：
+    // 剥离样板后若无充裕实质内容，或仅为短作者/模板残留（<=6 汉字），即判定为纯元数据
+    const remainder = stripDouyinMetadataBoilerplate(combinedMeta)
+    const zhRem = (remainder.match(/[\u4e00-\u9fa5]/g) || []).length
+    if (isTitleDescOnlyShape || zhRem <= 6) return true
+    // 若标题只是重复「作者名」，仍为纯元数据
+    const authorMatch = combinedMeta.match(/([^\s；;，,-]{1,16})\s*于\s*20\d{6}\s*发布在抖音/)
+    if (authorMatch) {
+      const author = authorMatch[1].trim()
+      const withoutAuthor = remainder.split(/\s+/).filter((w) => w && w !== author).join('')
+      if ((withoutAuthor.match(/[\u4e00-\u9fa5]/g) || []).length <= 4) return true
+    }
+  }
+
+  if (isTitleDescOnlyShape && !rawSummary) {
+    // 未走 summarizeComments 的纯 title/desc 拼接：仅在无任何实质中文内容（<2 汉字）时判纯元数据，避免误伤 '0-8惨败' 等真实标题
+    const remainder = stripDouyinMetadataBoilerplate(combinedMeta)
+    if ((remainder.match(/[\u4e00-\u9fa5]/g) || []).length < 2 && hasBoilerplate) return true
+  }
+
+  return false
+}
+
+const METADATA_CONTENT_ASSERTION_RE = /(?:太美|好美|真美|好看|美哭|风景|想去|去.{1,6}玩|好笑|笑死|搞笑|太逗|逗死|好可爱|好帅|太秀|拍得|剪得|演技|感人|看哭|震撼|治愈|好听|绝了|太强|好牛|太牛|惨败|真惨|画面|剧情|里边|视频里|里面那个)/
+
+function hasMetadataOnlyContentFabrication(replyText, mediaOrMeta = {}) {
+  const text = String(replyText || '').trim()
+  if (!text) return { fabricated: false, reason: '' }
+  if (METADATA_CONTENT_ASSERTION_RE.test(text)) {
+    const hit = text.match(METADATA_CONTENT_ASSERTION_RE)?.[0] || ''
+    return { fabricated: true, reason: 'metadata_only_content_assertion', hitToken: hit }
+  }
+  const title = String(mediaOrMeta?.title || mediaOrMeta?.videoPageTitle || '').trim()
+  const desc = String(mediaOrMeta?.description || mediaOrMeta?.videoPageDescription || '').trim()
+  const authorMatch = `${title} ${desc}`.match(/([^\s；;，,-]{2,14})(?=在抖音记录美好生活|于\s*20\d{6}\s*发布在抖音)/)
+  const rawTokens = new Set()
+  if (authorMatch?.[1]) rawTokens.add(authorMatch[1].trim())
+  const stripped = stripDouyinMetadataBoilerplate(`${title} ${desc}`)
+  for (const tok of (stripped.match(/[\u4e00-\u9fa5]{2,8}/g) || [])) {
+    if (!['抖音', '美好生活', '记录', '发布', '喜欢', '已经', '收获'].includes(tok)) rawTokens.add(tok)
+  }
+  for (const tok of rawTokens) {
+    if (tok.length >= 2 && text.includes(tok)) {
+      return { fabricated: true, reason: 'metadata_only_title_or_author_leak', hitToken: tok }
+    }
+  }
+  return { fabricated: false, reason: '' }
+}
+
+// ---- v1.3.3 长期记忆 facts 污染分类、存量清理与同义合并 ----
+const FACT_ENGLISH_LEAK_RE = /(?:Given the instructions|Is there anything new confirmed|I've already established|Let me\b|Note:|Analysis:|Summary:|Based on the conversation|Here are the extracted|already mentioned|no new facts)/i
+const FACT_ENGLISH_MULTI_WORD_RE = /[a-zA-Z]{2,}(?:\s+[a-zA-Z'’]{2,}){3,}/
+const FACT_NEGATIVE_PSEUDO_RE = /(?:^(?:对方|她|他|本人)?(?:未提及|没有提及|未曾|并未|从未|未透露|没有透露|未说明|没有说明|未涉及|没有涉及|无明确|暂无|未记录|没有记录|未发现|没有发现)|(?:未提及|没有提及|未曾提及|没有提到|未提到|未透露|没有透露).{0,32}(?:工作|学业|家庭|健康|身体|兴趣|喜好|规划|计划|习惯|城市|住所|信息|偏好|具体事实|事实|内容|情况)|(?:对方)?(?:未|没有)(?:提到|提及)任何(?:可提炼|值得记住|具体)?(?:的)?(?:事实|信息)|(?:住所城市|住所|居住城市|居住地|工作城市|所在地|工作|学业|职业|家庭|健康|身体|兴趣|喜好|规划|计划|习惯|年龄|老家|家乡|信息|事实)(?:是|为)?(?:暂无|未|没有|没)(?:提|提及|提到|说|讲|写|透露|明确|说明|记录)?[。！!.，,]*$)/
+const FACT_META_FRAGMENT_RE = /(?:^(?:以下是|下面是)?提炼出的(?:对方)?信息[：:\s]?|^已记住的事实[：:\s]?|(?:已记住|需要输出|输出合并|合并去重|大部分已在|不重复输出|无需输出)|^(?:对方)?(?:分享|发来|转发)(?:了)?(?:视频|图集|图片|表情|贴纸|链接|评论)(?:内容)?[。！!.，,]*$|^`?(?:对方|我)[：:]|^\[[^\]]{1,16}\]$)/
+const FACT_FOREIGN_SCRIPT_GARBAGE_RE = /[^\p{Script=Han}\p{Script=Latin}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Common}\p{Script=Inherited}]{2,}/u
+const FACT_WEATHER_FRAGMENT_RE = /(?:\d+\s*(?:到|至|~|-|－)\s*\d+\s*(?:度|℃|°C?)|\d+\s*(?:℃|°C)|(?:最高|最低)(?:气温|温度)?\d+度|(?:气温|温度)?(?:降到|升到|跌到|回升到|低至|高达)\s*\d+\s*(?:度|℃|°C?)|(?:阴天?|晴天?|多云|小雨|中雨|大雨|暴雨|阵雨|雷阵雨|降雪|下雪|大雪|小雪)[\s，,：:]*\d+|(?:当地|今天|明天|后天|周[一二三四五六日末]).{0,6}(?:小雨|中雨|大雨|暴雨|阵雨|雷阵雨|降雪|下雪|多云转|转晴|转阴|转雨|降温|升温)|阳光明媚|体感(?:有点|偏)?[凉冷热闷暖]|多云转|阵雨|雷阵雨|局部有雨|空气质量|空气(?:比较|很|偏|太|有点|较)?(?:干燥|潮湿|闷热|清新)|紫外线|温差大|昼夜温差|(?:天气变化|天气多变|天气不错|天气很好|天气挺好|天气转[凉暖冷热晴阴]|(?:今天|明天|当地|近期)天气)|(?:春天|夏天|秋天|冬天|入秋|入冬|换季)到了|早晚(?:凉快|偏凉|微凉|有点凉|较凉|温差)|出门(?:记得)?(?:添|加|穿|带)(?:件|把|条)?(?:薄外套|外套|衣服|雨伞|伞)|(?:记得)?多喝(?:几口)?水|(?:注意|记得)(?:补水|保湿|补水保湿|防寒|防暑|保暖|防晒|添衣|加衣|带伞)|别着凉|别淋着|最近流感活跃|流感高发|(?:对|关于).{0,8}(?:温度|气温|天气)(?:变化)?(?:有关注|关注|关心)|^(?:关注|关心).{0,6}(?:温度|气温|天气))/
+const FACT_WEATHER_PERSONAL_EXEMPT_RE = /^(?:对方|她|他|本人)?(?:很|挺|特别|比较|偏|一直)?(?:喜欢|偏爱|爱|怕|讨厌|习惯|不爱|不喜欢|只在).*(?:晴天|阴天|雨天|雪天|下雨天?|下雪天?|冷|热|感冒)/
+const FACT_BLESSING_FRAGMENT_RE = /(?:(?:愿你|祝你)(?:今天|每天|天天|一路|一切|心情|工作|生活)?.*(?:开心|愉快|快乐|顺利|顺当|舒展|安好|平安|健康|顺心|好运)|(?:^|[\s，,])(?:对方|她|他)?(?:本周|这周|新的一周|周[一二三四五六日末天]).{0,14}(?:顺利|顺心|顺手|心情美美|如意|顺当|顺顺当当|安康|平安|快乐|开心|愉快)|^你今天按自己的节奏来|心情舒展|玩得开心|松弛自在|顺顺当当的|摸鱼愉快|^(?:早上好|早安|中午好|下午好|晚上好|晚安)[！!。.~～呀啊哈]*$)/
+const FACT_PERSONAL_OWNER_RE = /(?:^(?:对方|她|他|本人)|(?:对方|她|他)(?:说|提到|表示|觉得|喜欢|爱|在|去|住|买|准备|打算)|喜欢|爱看|爱吃|爱喝|爱玩|居住|住在|入职|体检|辞职|考研|考公|工作|毕业|老家)/
+const FACT_NEWS_HEADLINE_RE = /(?:京雄快线|社零总额|平陆运河|公积金提取|央行点名|拖账不付|小学减少|三万所|改为养老院|养老院|全线贯通|试运行|超千亿|超百亿|同比增长|环比增长|统计局|发改委|国务院|财政部|工信部|教育部|卫健委|人社部|住建部|证监会|银保监|新政出台|正式通航|正式开通|正式实施|正式施行|印发通知|发布公告|纳入医保|取消限购|降准|降息|利率下调|全国\d+所)/
+const FACT_NEWS_STRUCT_RE = /(?:^(?:[\u4e00-\u9fa5]{2,8}(?:市|省|县|区|高速|高铁|铁路|运河|快线|大桥|机场|地铁|电网|医院|小学|中学|学校|银行|企业))[^，。]{0,18}(?:通航|贯通|通车|开工|竣工|投产|试运行|总额|突破|超\d+|超[百千万亿]|扩大|减少|改建|改为|点名|通报|曝光|获批|挂牌|上市)|^(?:听说|据说|据报道|网传)(?:不少|很多|许多|有|今年|最近|近期|各地|全国|大家|现在|假期|.*?(?:返程|出入境|客流|涨价|降价|出台|发布|人数))|(?:中秋节?|国庆|春节|五一|端午|清明|元旦|春运|暑运|假期|节假日).{0,10}(?:出入境|客流|旅客|人次|人数|返程|出行|拥堵|接待|消费)|(?:不少人|很多人|大量人员|出入境的?人数|旅客人数).{0,10}(?:不少|增多|增长|下降|开始返程|返程|出行|排队|爆满))/
+
+function classifyFactPollution(rawText) {
+  const text = String(rawText || '').replace(/\s+/g, ' ').trim()
+  if (!text) return { polluted: true, category: 'empty', reason: 'empty' }
+  if (FACT_ENGLISH_LEAK_RE.test(text) || FACT_ENGLISH_MULTI_WORD_RE.test(text) || isNonChineseDominant(text)) {
+    return { polluted: true, category: 'english_reasoning_leak', reason: 'english_reasoning_leak' }
+  }
+  if (FACT_NEGATIVE_PSEUDO_RE.test(text) || FACT_NOISE_RE.test(text)) {
+    return { polluted: true, category: 'negative_pseudo_fact', reason: 'negative_pseudo_fact' }
+  }
+  if (FACT_FOREIGN_SCRIPT_GARBAGE_RE.test(text)) {
+    return { polluted: true, category: 'meta_fragment', reason: 'foreign_script_garbage' }
+  }
+  if (FACT_META_FRAGMENT_RE.test(text)) {
+    return { polluted: true, category: 'meta_fragment', reason: 'meta_fragment' }
+  }
+  if (FACT_WEATHER_FRAGMENT_RE.test(text) && !FACT_WEATHER_PERSONAL_EXEMPT_RE.test(text)) {
+    return { polluted: true, category: 'weather_fragment', reason: 'weather_fragment' }
+  }
+  if (FACT_BLESSING_FRAGMENT_RE.test(text)) {
+    return { polluted: true, category: 'blessing_greeting_fragment', reason: 'blessing_greeting_fragment' }
+  }
+  if (!FACT_PERSONAL_OWNER_RE.test(text) && (FACT_NEWS_HEADLINE_RE.test(text) || FACT_NEWS_STRUCT_RE.test(text))) {
+    return { polluted: true, category: 'news_headline_fragment', reason: 'news_headline_fragment' }
+  }
+  return { polluted: false, category: '', reason: '' }
+}
+
+function isPollutedFactText(rawText) {
+  return classifyFactPollution(rawText).polluted
+}
+
+const FACT_DEDUP_STOP_WORDS = new Set([
+  '对方', '内容', '事情', '东西', '方面', '比较', '非常', '特别', '一直', '最近',
+  '经常', '平时', '觉得', '认为', '表示', '提到', '喜欢',
+  '有过', '曾有', '参加', '经历', '经验', '以前', '之前', '早先', '曾经',
+  '近期', '目前', '现在', '闲时', '平常', '有时', '偶尔', '习惯', '爱好',
+  '分享', '发送', '发来', '关注', '兴趣', '了解', '熟悉', '听说', '知道',
+])
+const FACT_DEDUP_FRAMING_RE = /(?:有过|曾有|参加过|经历过|担任过|做过|去过|经历|经验|以前|之前|早先|曾经|近期|最近|目前|现在|闲时|平时|平常|有时|偶尔|经常|总是|一直|每天|习惯|爱好|喜欢|偏爱|分享|发送|发来|关注|有兴趣|感兴趣|有了解|了解|熟悉|听说过|知道|觉得|认为|表示|提到|说过|聊过|聊起|在聊天中|对方|内容|事情|东西|方面|比较|非常|特别|有点|十分)/g
+const FACT_EXPERIENCE_FRAME_RE = /(?:有过|曾有|参加过|经历过)([^，,。；;]{2,24}?)(?:的)?(?:经历|经验)(?:$|[，,。！!？?])/
+const FACT_QUOTED_WORK_RE = /《([^》]{1,24})》/g
+const FACT_WORK_FAMILIARITY_RE = /(?:熟悉|有了解|了解|知道|听说过|看过|读过|玩过|喜欢|爱看|爱玩|关注|追过|感兴趣|有兴趣)/
+
+function extractQuotedWorks(rawText) {
+  const works = []
+  for (const m of String(rawText || '').matchAll(FACT_QUOTED_WORK_RE)) {
+    const w = m[1].trim()
+    if (w && !works.includes(w)) works.push(w)
+  }
+  return works
+}
+
+function normalizeFactComparisonKey(rawText) {
+  return String(rawText || '')
+    .replace(/^[`"'“”‘’]+|[`"'“”‘’。！!？?，,；;、.\s]+$/g, '')
+    .replace(/^(?:对方|她|他|本人)/, '')
+    .replace(/^(?:提到|表示|觉得|认为|说|称)/, '')
+    .replace(/(?:分享|发送|发来)(?:过|了)?(?:的)?(?:视频|内容)/g, '分享视频')
+    .replace(/(?:发视频|分享视频)(?:内容|梗)?/g, '分享视频')
+    .replace(/(?:喜欢|偏爱|很爱|特别爱|挺爱|爱)/g, '喜欢')
+    .replace(/(?:非常出色|很出色|十分出色|出色|非常厉害|很厉害|太厉害|厉害|优秀|很棒|真棒)/g, '出色')
+    .replace(/(?:很麻烦|太麻烦|挺麻烦|有点麻烦|流程太麻烦|流程麻烦|办理麻烦|麻烦)/g, '麻烦')
+    .replace(/(?:很甜蜜|挺甜蜜|甜蜜的?|美好)/g, '甜蜜')
+    .replace(/(?:跟着(?:视频)?(?:一起)?唱(?:一?句|两句)?|唱过?歌|唱歌)/g, '跟唱')
+    .replace(/的/g, '')
+    .replace(/[《》「」『』()（）【】[\]""''‘’“”\s，,。！!？?、；;：:·—\-]+/g, '')
+    .replace(/(?:的|了|内容|方面|事情)$/g, '')
+    .trim()
+}
+
+function stripHabitAndTimeFraming(key) {
+  return String(key || '')
+    .replace(/^(?:以前|之前|早先|曾|曾经|闲时|平时|平常|有时|偶尔|经常|常|总|爱|喜欢|有|习惯)+/g, '')
+    .replace(/(?:习惯|爱好)+$/g, '')
+    .trim()
+}
+
+function stripFactFraming(key) {
+  return String(key || '')
+    .replace(FACT_DEDUP_FRAMING_RE, ' ')
+    .replace(/(?:^|\s)[常总](?=[\u4e00-\u9fa5]{2,})/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function extractExperienceCore(rawText) {
+  const m = String(rawText || '').trim().match(FACT_EXPERIENCE_FRAME_RE)
+  if (!m) return ''
+  return stripFactFraming(normalizeFactComparisonKey(m[1])).replace(/\s+/g, '')
+}
+
+function charBigrams(str) {
+  const s = String(str || '')
+  const set = new Set()
+  for (let i = 0; i <= s.length - 2; i += 1) {
+    set.add(s.slice(i, i + 2))
+  }
+  return set
+}
+
+function bigramStats(a, b) {
+  const setA = charBigrams(a)
+  const setB = charBigrams(b)
+  if (!setA.size || !setB.size) return { jaccard: 0, overlap: 0, inter: 0 }
+  let inter = 0
+  for (const bg of setA) {
+    if (setB.has(bg)) inter += 1
+  }
+  const union = setA.size + setB.size - inter
+  const minSize = Math.min(setA.size, setB.size)
+  return {
+    jaccard: union > 0 ? inter / union : 0,
+    overlap: minSize > 0 ? inter / minSize : 0,
+    inter,
+  }
+}
+
+function segmentedBigramStats(spacedA, spacedB) {
+  const setA = new Set()
+  const setB = new Set()
+  for (const seg of String(spacedA || '').split(/\s+/)) {
+    for (let i = 0; i <= seg.length - 2; i += 1) setA.add(seg.slice(i, i + 2))
+  }
+  for (const seg of String(spacedB || '').split(/\s+/)) {
+    for (let i = 0; i <= seg.length - 2; i += 1) setB.add(seg.slice(i, i + 2))
+  }
+  if (!setA.size || !setB.size) return { jaccard: 0, overlap: 0, inter: 0 }
+  let inter = 0
+  for (const bg of setA) {
+    if (setB.has(bg)) inter += 1
+  }
+  const union = setA.size + setB.size - inter
+  const minSize = Math.min(setA.size, setB.size)
+  return {
+    jaccard: union > 0 ? inter / union : 0,
+    overlap: minSize > 0 ? inter / minSize : 0,
+    inter,
+  }
+}
+
+function coreTokensFromSpaced(spacedKey) {
+  const chunks = String(spacedKey || '').match(/[\u4e00-\u9fa5a-zA-Z0-9]{2,}/g) || []
+  const tokens = new Set()
+  for (const chunk of chunks) {
+    if (!FACT_DEDUP_STOP_WORDS.has(chunk)) tokens.add(chunk.toLowerCase())
+    if (/^[\u4e00-\u9fa5]{3,}$/.test(chunk)) {
+      for (let i = 0; i <= chunk.length - 2; i += 1) {
+        const bg = chunk.slice(i, i + 2)
+        if (!FACT_DEDUP_STOP_WORDS.has(bg)) tokens.add(bg)
+      }
+    }
+  }
+  return tokens
+}
+
+function factCoreTokens(rawText) {
+  return coreTokensFromSpaced(stripFactFraming(normalizeFactComparisonKey(rawText)))
+}
+
+function hasNegationParity(rawText) {
+  return /(?:不|没|未|别|并非|绝非|忌口|过敏|讨厌|怕)/.test(String(rawText || ''))
+}
+
+function extractDisjointSharedBigrams(spacedA, spacedB) {
+  const segsA = String(spacedA || '').split(/\s+/).filter(Boolean)
+  const segsB = String(spacedB || '').split(/\s+/).filter(Boolean)
+  const bgsA = []
+  let offset = 0
+  for (const seg of segsA) {
+    for (let i = 0; i <= seg.length - 2; i += 1) {
+      const bg = seg.slice(i, i + 2)
+      if (FACT_DEDUP_STOP_WORDS.has(bg) || /^[的了有是在对很太挺带流写得嫌觉提办]+$/.test(bg)) continue
+      bgsA.push({ bg, pos: offset + i })
+    }
+    offset += seg.length + 2
+  }
+  const shared = []
+  for (const item of bgsA) {
+    if (!segsB.some((s) => s.includes(item.bg))) continue
+    if (shared.some((prev) => Math.abs(prev.pos - item.pos) < 2)) continue
+    shared.push(item)
+  }
+  return shared.map((x) => x.bg)
+}
+
+function areFactsNearDuplicate(textA, textB) {
+  if (hasNegationParity(textA) !== hasNegationParity(textB)) return false
+  const keyA = normalizeFactComparisonKey(textA)
+  const keyB = normalizeFactComparisonKey(textB)
+  if (!keyA || !keyB) return false
+  if (keyA === keyB) return true
+  const strippedA = stripHabitAndTimeFraming(keyA)
+  const strippedB = stripHabitAndTimeFraming(keyB)
+  if (strippedA && strippedB && strippedA.length >= 2 && strippedA === strippedB && stripFactFraming(strippedA)) return true
+  const expCoreA = extractExperienceCore(textA)
+  const expCoreB = extractExperienceCore(textB)
+  if (expCoreA && expCoreB && expCoreA !== expCoreB) {
+    const expTokA = coreTokensFromSpaced(expCoreA)
+    const expTokB = coreTokensFromSpaced(expCoreB)
+    let expShared = 0
+    for (const t of expTokA) {
+      if (expTokB.has(t)) expShared += 1
+    }
+    if (expShared === 0 && !expCoreA.includes(expCoreB) && !expCoreB.includes(expCoreA)) return false
+  }
+  const coreA = stripFactFraming(keyA)
+  const coreB = stripFactFraming(keyB)
+  const coreCompactA = coreA.replace(/\s+/g, '')
+  const coreCompactB = coreB.replace(/\s+/g, '')
+  if (!coreCompactA || !coreCompactB) return false
+  if (Math.min(keyA.length, keyB.length) >= 4 && Math.min(coreCompactA.length, coreCompactB.length) >= 2 && (keyA.includes(keyB) || keyB.includes(keyA))) return true
+  const worksA = extractQuotedWorks(textA)
+  const worksB = extractQuotedWorks(textB)
+  if (worksA.length > 0 && worksB.length > 0 && FACT_WORK_FAMILIARITY_RE.test(textA) && FACT_WORK_FAMILIARITY_RE.test(textB)) {
+    const setA = new Set(worksA)
+    const setB = new Set(worksB)
+    if (worksA.every((w) => setB.has(w)) || worksB.every((w) => setA.has(w))) return true
+  }
+  const tokA = coreTokensFromSpaced(coreA)
+  const tokB = coreTokensFromSpaced(coreB)
+  let sharedCore = 0
+  for (const t of tokA) {
+    if (tokB.has(t)) sharedCore += 1
+  }
+  // 仅共享框架词（有过/经历/喜欢/分享等）而核心实词无重叠时不得合并
+  if (sharedCore === 0) return false
+  const disjointShared = extractDisjointSharedBigrams(coreA, coreB)
+  // 同一主体+同向谓词至少共享 2 个不重叠实义词段（如「月亮+甜蜜」「信用+麻烦」「简历+出色」），合并为一条
+  if (disjointShared.length >= 2) return true
+  const stats = segmentedBigramStats(coreA, coreB)
+  if (stats.jaccard >= 0.45) return true
+  if (stats.overlap >= 0.6 && stats.inter >= 2) return true
+  return false
+}
+
+function scoreFactSpecificity(item) {
+  const text = factText(item)
+  const hasQuote = Boolean(item && typeof item === 'object' && String(item.source_quote || '').trim().length >= 2)
+  const hasAt = Boolean(item && typeof item === 'object' && item.at && Number.isFinite(Date.parse(item.at)))
+  const workCount = extractQuotedWorks(text).length
+  return (hasQuote ? 1000 : 0) + (hasAt ? 100 : 0) + workCount * 10 + Math.min([...text].length, 80)
+}
+
+function classifySuspectFact(item) {
+  const text = factText(item)
+  if (!text) return ''
+  const hasQuote = Boolean(item && typeof item === 'object' && String(item.source_quote || '').trim().length >= 2)
+  if (hasQuote) return ''
+  if (/^\d{4,6}$/.test(text)) return 'bare_number_without_quote'
+  if ([...text].length <= 4) return 'very_short_without_quote'
+  if (/^(?:只回|在进行|提到|关注|用过|看过|发过|玩过|去过)/.test(text)) return 'ambiguous_or_unquoted_statement'
+  return ''
+}
+
+function cleanContactFacts(facts = [], { dedupe = true } = {}) {
+  const list = Array.isArray(facts) ? facts : []
+  const deleted = []
+  const keptRaw = []
+
+  for (const item of list) {
+    const text = factText(item)
+    const cls = classifyFactPollution(text)
+    if (cls.polluted) {
+      if (text) deleted.push({ text, category: cls.category })
+      continue
+    }
+    keptRaw.push(item)
+  }
+
+  let finalItems = keptRaw
+  if (dedupe && keptRaw.length > 1) {
+    const clusters = []
+    for (const item of keptRaw) {
+      const text = factText(item)
+      const matched = []
+      const unmatched = []
+      for (const cluster of clusters) {
+        if (cluster.some((existing) => areFactsNearDuplicate(factText(existing), text))) {
+          matched.push(cluster)
+        } else {
+          unmatched.push(cluster)
+        }
+      }
+      if (matched.length) {
+        clusters.length = 0
+        clusters.push(...unmatched, [item, ...matched.flat()])
+      } else {
+        clusters.push([item])
+      }
+    }
+    finalItems = []
+    for (const cluster of clusters) {
+      if (cluster.length === 1) {
+        finalItems.push(cluster[0])
+        continue
+      }
+      let winner = cluster[0]
+      let bestScore = scoreFactSpecificity(winner)
+      for (let i = 1; i < cluster.length; i += 1) {
+        const s = scoreFactSpecificity(cluster[i])
+        if (s >= bestScore) {
+          bestScore = s
+          winner = cluster[i]
+        }
+      }
+      const winnerText = factText(winner)
+      finalItems.push(winner)
+      for (const item of cluster) {
+        if (item !== winner) {
+          deleted.push({ text: factText(item), category: 'near_duplicate', keptText: winnerText })
+        }
+      }
+    }
+  }
+
+  const suspects = []
+  for (const item of finalItems) {
+    const suspectReason = classifySuspectFact(item)
+    if (suspectReason) {
+      suspects.push({ text: factText(item), reason: suspectReason })
+    }
+  }
+
+  return {
+    facts: finalItems,
+    beforeCount: list.length,
+    afterCount: finalItems.length,
+    deleted,
+    suspects,
+  }
+}
+
+function cleanContactsFacts(contacts = [], options = {}) {
+  const list = Array.isArray(contacts) ? contacts : []
+  const details = []
+  let totalBefore = 0
+  let totalAfter = 0
+  let totalDeleted = 0
+  let totalSuspects = 0
+
+  const cleanedContacts = list.map((contact) => {
+    if (!contact || typeof contact !== 'object') return contact
+    const rawFacts = Array.isArray(contact?.learning?.facts) ? contact.learning.facts : []
+    const res = cleanContactFacts(rawFacts, options)
+    totalBefore += res.beforeCount
+    totalAfter += res.afterCount
+    totalDeleted += res.deleted.length
+    totalSuspects += res.suspects.length
+
+    let nextContact = {
+      ...contact,
+      ...(contact.learning
+        ? { learning: { ...contact.learning, facts: res.facts } }
+        : (rawFacts.length ? { learning: { facts: res.facts } } : {})),
+    }
+
+    const memDeleted = []
+    if (contact.memory && typeof contact.memory === 'object') {
+      const memFactsRes = cleanContactFacts(contact.memory.facts || [], options)
+      const memEventsRes = cleanContactFacts(contact.memory.mentionedEvents || [], options)
+      const memPrefsRes = cleanContactFacts(contact.memory.preferences || [], options)
+      nextContact = {
+        ...nextContact,
+        memory: {
+          ...contact.memory,
+          facts: memFactsRes.facts,
+          mentionedEvents: memEventsRes.facts,
+          preferences: memPrefsRes.facts,
+        },
+      }
+      memDeleted.push(...memFactsRes.deleted, ...memEventsRes.deleted, ...memPrefsRes.deleted)
+    }
+
+    if (res.beforeCount > 0 || res.deleted.length > 0 || res.suspects.length > 0 || memDeleted.length > 0) {
+      details.push({
+        name: contact.name || '',
+        beforeCount: res.beforeCount,
+        afterCount: res.afterCount,
+        deletedCount: res.deleted.length,
+        deleted: res.deleted,
+        suspects: res.suspects,
+        ...(memDeleted.length ? { memoryDeleted: memDeleted } : {}),
+      })
+    }
+    return nextContact
+  })
+
+  return {
+    contacts: cleanedContacts,
+    summary: {
+      contactCount: list.length,
+      affectedContacts: details.length,
+      totalBefore,
+      totalAfter,
+      totalDeleted,
+      totalSuspects,
+    },
+    details,
+  }
+}
+
+// ---- v1.3.3 续火花前提溯源、语气收紧与跨天防重复 ----
+const SPARK_CORE_STOP_WORDS = new Set([
+  '你', '我', '他', '她', '的', '了', '吗', '呢', '吧', '啊', '呀', '哦', '哈', '嘛', '么', '啦', '不',
+  '这', '那', '这个', '那个', '这些', '那些', '什么', '啥', '怎么', '怎样', '咋样', '多少', '几个',
+  '平时', '一般', '一直', '经常', '特别', '非常', '蛮', '挺', '很', '超', '最', '比较', '还挺',
+  '后来', '现在', '最近', '今天', '昨天', '明天', '前天', '后天', '时候', '地方', '事情', '东西',
+  '情况', '进展', '结果', '状态', '效果', '后续', '问题', '安排', '计划', '打算', '意思',
+  '在线', '稳着', '顺利', '收官', '结束', '开始', '接着', '继续', '弄完', '搞定', '忙完', '处理',
+  '一下', '一点', '一些', '还是', '或者', '有没有', '是不是', '行不行', '好不好', '可以', '一样',
+  '就是', '感觉', '觉得', '知道', '喜欢', '爱看', '爱吃', '爱玩', '爱听', '爱喝',
+])
+
+const SPARK_GENERIC_PREFIX_VERBS_RE = /^(?:说|提|聊|问|讲|爱|看|吃|喝|玩|打|刷|听|买|写|拍|做|去|试|学|练|弄|搞|新|旧)+/
+
+function extractPremiseCoreTokens(phrase) {
+  const cleaned = String(phrase || '')
+    .replace(/[《》「」『』()（）【】[\]""''‘’“”，,。！!？?、；;：:\s]+/g, ' ')
+    .trim()
+  if (!cleaned) return []
+  const tokens = new Set()
+  for (const asc of (cleaned.match(/[a-zA-Z0-9]{2,}/g) || [])) {
+    tokens.add(asc.toLowerCase())
+  }
+  const zhChunks = cleaned.match(/[\u4e00-\u9fa5]{2,}/g) || []
+  for (const chunk of zhChunks) {
+    // 按常见助词/虚词/方位词边界切片，剥除「那边/这边/的/了/还/又/在/很/挺」等虚词
+    const parts = chunk
+      .replace(/(?:那边|这边|那里|这里|上面|下面|里面|[的了呀啊呢吧吗嘛哈哦啦着过还又很挺蛮超最都就在])+/g, ' ')
+      .trim()
+      .split(/\s+/)
+    for (const part of parts) {
+      if (!part || part.length < 2) continue
+      if (SPARK_CORE_STOP_WORDS.has(part)) continue
+      let stripped = part.replace(/(?:逛|玩|呆|待)$/g, '')
+      if (stripped.length < 2) stripped = part
+      if (stripped.length >= 3 && SPARK_GENERIC_PREFIX_VERBS_RE.test(stripped)) {
+        const candidate = stripped.replace(SPARK_GENERIC_PREFIX_VERBS_RE, '')
+        if (candidate.length >= 2) stripped = candidate
+      }
+      if (SPARK_CORE_STOP_WORDS.has(stripped)) continue
+      if (stripped.length >= 4) {
+        const head = stripped.slice(0, 2)
+        const tail = stripped.slice(-2)
+        if (!SPARK_CORE_STOP_WORDS.has(head)) tokens.add(head)
+        if (!SPARK_CORE_STOP_WORDS.has(tail)) tokens.add(tail)
+      } else {
+        tokens.add(stripped)
+      }
+    }
+  }
+  return [...tokens]
+}
+
+const SPARK_CHINESE_NUM_MAP = {
+  零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9,
+}
+
+function chineseNumToInt(raw) {
+  const s = String(raw || '').trim()
+  if (!s) return null
+  if (/^\d+$/.test(s)) return Number(s)
+  if (/^[零一二两三四五六七八九]$/.test(s)) return SPARK_CHINESE_NUM_MAP[s]
+  if (s === '十') return 10
+  const mTen = s.match(/^([一二两三四五六七八九])?十([一二三四五六七八九])?$/)
+  if (mTen) {
+    const tens = mTen[1] ? SPARK_CHINESE_NUM_MAP[mTen[1]] : 1
+    const ones = mTen[2] ? SPARK_CHINESE_NUM_MAP[mTen[2]] : 0
+    return tens * 10 + ones
+  }
+  const mHundred = s.match(/^([一二两三四五六七八九])百(?:([零一二两三四五六七八九])?十?([一二三四五六七八九])?)?$/)
+  if (mHundred) {
+    return SPARK_CHINESE_NUM_MAP[mHundred[1]] * 100
+  }
+  return null
+}
+
+function corpusContainsNumber(corpus, rawToken, numValue) {
+  const text = String(corpus || '')
+  if (!text) return false
+  if (rawToken && text.includes(rawToken)) return true
+  if (Number.isFinite(numValue)) {
+    const re = new RegExp(`(?:^|[^\\d])${numValue}(?:$|[^\\d])`)
+    if (re.test(text)) return true
+  }
+  return false
+}
+
+const SPARK_RELATION_TERMS = [
+  '大学同学', '高中同学', '初中同学', '小学同学', '同学',
+  '前同事', '同事', '老乡', '闺蜜', '室友', '校友', '发小',
+  '战友', '搭子', '亲戚', '邻居', '师兄', '师姐', '学长', '学姐',
+  '师弟', '师妹', '家人', '对象', '情侣', '夫妻', '老朋友', '朋友', '兄弟', '姐妹',
+]
+
+function validateSparkPremiseGrounding(text, { groundedCorpus = '', relationCorpus = '' } = {}) {
+  const full = String(text || '').trim()
+  if (!full) return { ok: false, violations: ['empty'], reason: 'empty' }
+  const corpus = String(groundedCorpus || '')
+  const corpusLower = corpus.toLowerCase()
+  const relCorpus = String(relationCorpus || corpus)
+  const violations = []
+
+  // 1) 喜好/习惯预设：「你挺喜欢/你喜欢/你爱看/你爱吃/你常/你平时都」+ 宾语
+  const prefPatterns = [
+    /(?:突然想起|记得|听说)?你(?:平时|一般|以前|一直|好像|本来)?(?:挺|蛮|很|超|特别|最|比较|还挺|也)?(?:喜欢|爱看|爱吃|爱喝|爱玩|爱听|常看|常吃|常去|常玩|常刷|迷上|习惯)(?:了)?([^，。！？!?]{1,20})/g,
+    /你(?:平时都|常去|常看|常吃|常玩|常刷|常听)([^，。！？!?]{1,20})/g,
+  ]
+  for (const re of prefPatterns) {
+    for (const m of full.matchAll(re)) {
+      const obj = String(m[1] || '').trim()
+      const coreTokens = extractPremiseCoreTokens(obj)
+      if (!coreTokens.length) {
+        violations.push(`ungrounded_preference_premise:${obj.slice(0, 12)}`)
+        continue
+      }
+      const missing = coreTokens.filter((tok) => !corpusLower.includes(tok))
+      if (missing.length > 0) {
+        violations.push(`ungrounded_preference_premise:${missing[0]}`)
+      }
+    }
+  }
+
+  // 2) 关系/身份预设：「咱俩是/我们是/咱俩还是」+ 关系词
+  const relMatches = full.matchAll(/(?:咱俩|咱们|我们)(?:还是|也是|本来就是|一直是|都是|算是|是)([^，。！？!?]{1,14})/g)
+  for (const m of relMatches) {
+    const seg = String(m[1] || '')
+    const hitRel = SPARK_RELATION_TERMS.find((term) => seg.includes(term))
+    if (hitRel && !relCorpus.includes(hitRel)) {
+      violations.push(`ungrounded_relation_premise:${hitRel}`)
+    }
+  }
+
+  // 3) 共同经历预设：「那波/那次/上次/之前聊的/后来还」+ 事件词（收紧：核心词须全在池中出现）
+  const expPrefixRe = /(?:那波|那回|那阵|那次|上次|上回|之前(?:聊的|说的|提的|玩的|去的|看的|吃的|做的)?|记得|听说|你提过|你说过|你之前|当时|早先)([^，。！？!?]{2,20})/g
+  for (const m of full.matchAll(expPrefixRe)) {
+    const seg = String(m[1] || '').trim()
+    const coreTokens = extractPremiseCoreTokens(seg)
+    if (!coreTokens.length) {
+      violations.push(`ungrounded_shared_experience_premise:${seg.slice(0, 12)}`)
+      continue
+    }
+    const missing = coreTokens.filter((tok) => !corpusLower.includes(tok))
+    if (missing.length > 0) {
+      violations.push(`ungrounded_shared_experience_premise:${missing[0]}`)
+    }
+  }
+  const expSuffixRe = /([^，。！？!?]{2,14})(?:后来还|后来咋样|后来怎么样|还在线|还稳着|接着测|收官后)/g
+  for (const m of full.matchAll(expSuffixRe)) {
+    const seg = String(m[1] || '').trim()
+    const coreTokens = extractPremiseCoreTokens(seg)
+    const missing = coreTokens.filter((tok) => !corpusLower.includes(tok))
+    if (coreTokens.length > 0 && missing.length > 0) {
+      violations.push(`ungrounded_shared_experience_premise:${missing[0]}`)
+    }
+  }
+
+  // 4) 数字细节：具体数量（阿拉伯数字或中文数字+量词，如「二十条」）而池中无同一数字
+  for (const m of full.matchAll(/\d+(?:\.\d+)?/g)) {
+    const numStr = m[0]
+    if (!corpusContainsNumber(corpus, numStr, Number(numStr))) {
+      violations.push(`ungrounded_numeric_detail:${numStr}`)
+    }
+  }
+  const zhNumRe = /(?:第([一二两三四五六七八九十百千万亿]+)|([二三四五六七八九十百千万两]+))[余多来]?[条个次天周月年小时分钟秒块元万千百公里米斤度折集部话章页题道场局把盘杯碗份件张双只家所位名人遍回轮步倍号岁]/g
+  for (const m of full.matchAll(zhNumRe)) {
+    const whole = m[0]
+    const numPart = m[1] || m[2] || ''
+    const numVal = chineseNumToInt(numPart)
+    if (!corpusContainsNumber(corpus, numPart, numVal)) {
+      violations.push(`ungrounded_numeric_detail:${whole}`)
+    }
+  }
+
+  const unique = [...new Set(violations)]
+  return {
+    ok: unique.length === 0,
+    violations: unique,
+    reason: unique[0] || '',
+  }
+}
+
+const SPARK_FORMAL_CONNECTOR_RE = /(?:话说|突然想起|平时你还|基本各忙各的|顺便一提|另外想问|想问问你|好奇问下)/
+
+function validateSparkToneAndFormat(text) {
+  const full = String(text || '').trim()
+  const violations = []
+  if (!full) return { ok: false, violations: ['empty'] }
+
+  if ([...full].length > 36) {
+    violations.push('spark_too_long')
+  }
+  const sentenceParts = full.split(/[。！？!?\n；;]+/).map((s) => s.trim()).filter(Boolean)
+  const firstSentence = sentenceParts[0] || full
+  if ([...firstSentence].length > 24) {
+    violations.push('spark_first_sentence_too_long')
+  }
+  if (SPARK_FORMAL_CONNECTOR_RE.test(full)) {
+    violations.push('spark_formal_connector')
+  }
+  // 禁「陈述句。问句？」或两段式查户口问句
+  if (
+    sentenceParts.length >= 2
+    && (/[。]/.test(full) || /(?:最近有没有|平时你还|平时都|还是基本|还常跟|会不会|有没有刷到)/.test(sentenceParts.slice(1).join('')))
+    && /[?？]$/.test(full)
+  ) {
+    violations.push('spark_two_part_interrogation')
+  }
+  return { ok: violations.length === 0, violations }
+}
+
+function normalizeSparkSimilarityText(rawText) {
+  return stripAiPrefix(String(rawText || ''))
+    .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, '')
+    .replace(/\[[^\]]{1,12}\]/g, '')
+    .replace(/[\s，,。！!？?、；;：:~～…·""''‘’“”()（）]+/g, '')
+    .replace(/[呀啊呢吧吗嘛哦哈啦不]+$/g, '')
+    .trim()
+}
+
+function longestCommonSubstringLen(a, b) {
+  if (!a || !b) return 0
+  let maxLen = 0
+  const dp = new Array(b.length + 1).fill(0)
+  for (let i = 1; i <= a.length; i += 1) {
+    for (let j = b.length; j >= 1; j -= 1) {
+      if (a[i - 1] === b[j - 1]) {
+        dp[j] = dp[j - 1] + 1
+        if (dp[j] > maxLen) maxLen = dp[j]
+      } else {
+        dp[j] = 0
+      }
+    }
+  }
+  return maxLen
+}
+
+function isSparkNearDuplicate(candidateText, recentTexts = []) {
+  const candNorm = normalizeSparkSimilarityText(candidateText)
+  if (!candNorm || candNorm.length < 4) return { duplicate: false }
+  const candCore = new Set(extractPremiseCoreTokens(candidateText))
+
+  for (const prev of (Array.isArray(recentTexts) ? recentTexts : [])) {
+    const prevNorm = normalizeSparkSimilarityText(prev)
+    if (!prevNorm || prevNorm.length < 4) continue
+    if (candNorm === prevNorm) {
+      return { duplicate: true, matchedText: prev, jaccard: 1, overlap: 1, lcsLen: candNorm.length }
+    }
+    const stats = bigramStats(candNorm, prevNorm)
+    const lcsLen = longestCommonSubstringLen(candNorm, prevNorm)
+    const prevCore = new Set(extractPremiseCoreTokens(prev))
+    let sharedCore = 0
+    for (const t of candCore) {
+      if (prevCore.has(t)) sharedCore += 1
+    }
+    if (
+      stats.jaccard >= 0.45
+      || (stats.overlap >= 0.55 && stats.inter >= 4)
+      || (lcsLen >= 5 && sharedCore >= 1)
+    ) {
+      return {
+        duplicate: true,
+        matchedText: prev,
+        jaccard: Number(stats.jaccard.toFixed(3)),
+        overlap: Number(stats.overlap.toFixed(3)),
+        lcsLen,
+      }
+    }
+  }
+  return { duplicate: false }
+}
+
+function normalizeAnchorKey(text) {
+  return String(text || '')
+    .replace(/^(?:关系[：:]|对方|她|他|喜欢|爱)/g, '')
+    .replace(/[\s，,。！!？?、；;：:~～…·""''‘’“”()（）《》「」[\]]+/g, '')
+    .toLowerCase()
+    .trim()
+}
+
+function isAnchorUsedInLedger(itemText, itemId, usedEntries = []) {
+  const normItem = normalizeAnchorKey(itemText)
+  for (const entry of usedEntries) {
+    if (!entry) continue
+    if (itemId && Array.isArray(entry.anchorIds) && entry.anchorIds.includes(itemId)) {
+      return true
+    }
+    for (const usedText of (Array.isArray(entry.anchorTexts) ? entry.anchorTexts : [])) {
+      const normUsed = normalizeAnchorKey(usedText)
+      if (!normUsed || !normItem) continue
+      if (normItem === normUsed) return true
+      if (Math.min(normItem.length, normUsed.length) >= 4 && (normItem.includes(normUsed) || normUsed.includes(normItem))) {
+        return true
+      }
+      if (bigramStats(normItem, normUsed).jaccard >= 0.65) return true
+    }
+  }
+  return false
+}
+
+function checkSparkAnchorReuse(candidateText, { usedAnchors7d = [], unusedAnchors = [] } = {}) {
+  const textLower = String(candidateText || '').toLowerCase()
+  if (!textLower || !usedAnchors7d.length) return { reused: false }
+
+  const unusedTokens = new Set()
+  for (const a of unusedAnchors) {
+    for (const tok of extractPremiseCoreTokens(a)) unusedTokens.add(tok)
+  }
+  // 若草稿已命中当前可用（未用过）锚点，不因泛化重合误拦
+  const hitsUnused = [...unusedTokens].some((tok) => textLower.includes(tok))
+  if (hitsUnused) return { reused: false }
+
+  for (const used of usedAnchors7d) {
+    const coreTokens = extractPremiseCoreTokens(used)
+    for (const tok of coreTokens) {
+      if (tok.length >= 2 && !unusedTokens.has(tok) && textLower.includes(tok)) {
+        return { reused: true, matchedAnchor: used, matchedToken: tok }
+      }
+    }
+  }
+  return { reused: false }
+}
+
+function extractSparkMatchedAnchors(candidateText, anchorItems = []) {
+  const lower = String(candidateText || '').toLowerCase()
+  const matchedTexts = []
+  const matchedIds = []
+  for (const item of anchorItems) {
+    const txt = String(item?.text || item || '').trim()
+    if (!txt) continue
+    const tokens = extractPremiseCoreTokens(txt)
+    if (tokens.some((tok) => lower.includes(tok))) {
+      if (!matchedTexts.includes(txt)) matchedTexts.push(txt)
+      if (item?.id && !matchedIds.includes(item.id)) matchedIds.push(item.id)
+    }
+  }
+  return { matchedTexts, matchedIds }
+}
+
+const SPARK_LEDGER_TTL_MS = 7 * 24 * 60 * 60 * 1000
+
+function normalizeSparkLedger(rawLedger = [], nowMs = Date.now()) {
+  const list = Array.isArray(rawLedger) ? rawLedger : []
+  const seen = new Set()
+  const out = []
+  for (const entry of list) {
+    if (!entry || typeof entry !== 'object') continue
+    const text = String(entry.text || '').trim()
+    if (!text) continue
+    const ts = Number.isFinite(Number(entry.ts)) ? Number(entry.ts) : Date.parse(entry.at || '')
+    if (!Number.isFinite(ts) || (nowMs - ts) > SPARK_LEDGER_TTL_MS || ts > nowMs + 60000) continue
+    const dedupeKey = `${ts}|${text}`
+    if (seen.has(dedupeKey)) continue
+    seen.add(dedupeKey)
+    out.push({
+      at: String(entry.at || new Date(ts).toISOString()),
+      ts,
+      text: text.slice(0, 120),
+      anchorIds: Array.isArray(entry.anchorIds) ? entry.anchorIds.map(String).filter(Boolean).slice(0, 10) : [],
+      anchorTexts: Array.isArray(entry.anchorTexts) ? entry.anchorTexts.map(String).filter(Boolean).slice(0, 10) : [],
+      ...(entry.fallback ? { fallback: true } : {}),
+    })
+  }
+  return out.sort((a, b) => a.ts - b.ts).slice(-20)
+}
+
 class AiService {
   constructor(storage, { transport, memoryDir, workCacheFile, pricingPath } = {}) {
     this.storage = storage
@@ -1655,6 +2530,7 @@ class AiService {
     this.costGate = new CostGate(storage, { pricingPath })
     this.workCache = new WorkCacheStore({ storage, cacheFile: workCacheFile })
     this.pricing = loadPricingConfig(pricingPath)
+    this._sparkAnchorLedgerByName = new Map()
   }
 
   getContactMemory(contact, options) {
@@ -2945,8 +3821,24 @@ class AiService {
         if (summaryRes?.usage) recordUsage(summaryRes)
       } catch (_) { /* 摘要失败则保持原文评论注入 */ }
     }
-    // 视频上下文落库：成为后续轮次的一等背景信息（公开评论不落私信记忆）
-    if (!publicComment && hasMediaContext && contact?.name && (mediaAnalysis.text || mediaAnalysis.topic || media.videoPageTitle)) {
+    const isMetadataOnlyMedia = Boolean(
+      hasMediaContext
+      && isMetadataOnlyMediaSummary(
+        {
+          summary: mediaAnalysis.text || '',
+          title: media.videoPageTitle || '',
+          description: media.videoPageDescription || '',
+          frames,
+          audioTranscript: media.audioTranscript || '',
+          comments: media.videoComments || [],
+        },
+      ),
+    )
+    if (isMetadataOnlyMedia) {
+      mediaAnalysis = { ...mediaAnalysis, text: '', topic: '' }
+    }
+    // 视频上下文落库：成为后续轮次的一等背景信息（公开评论不落私信记忆；纯元数据不落为视频内容）
+    if (!publicComment && !isMetadataOnlyMedia && hasMediaContext && contact?.name && (mediaAnalysis.text || mediaAnalysis.topic || media.videoPageTitle)) {
       const summary = mediaAnalysis.text || (media.videoPageTitle ? `分享了视频：${String(media.videoPageTitle).slice(0, 40)}` : '')
       const topic = mediaAnalysis.topic || (media.videoPageTitle ? `对方分享了视频：${String(media.videoPageTitle).slice(0, 40)}` : '')
       this.recordMediaContext(contact.name, { summary, topic })
@@ -2955,7 +3847,9 @@ class AiService {
     // 生成阶段帧数与分析阶段对齐（单图模型降帧）
     const usedFrames = Number(mediaAnalysis.usedFrames || 0)
     const genFrames = usedFrames > 0 ? frames.slice(0, usedFrames) : frames
-    const genMedia = { ...media, frames: genFrames }
+    const genMedia = isMetadataOnlyMedia
+      ? { ...media, frames: genFrames, videoPageTitle: '', videoPageDescription: '' }
+      : { ...media, frames: genFrames }
     const promptOpts = {
       memoryBlock,
       isPublicComment: publicComment,
@@ -2965,6 +3859,7 @@ class AiService {
       emotionState: contactMemory?.emotion || null,
       enablePiggyback: memoryEnabled && Boolean(contact?.name),
       moodLow: moodLowApplied,
+      metadataOnly: isMetadataOnlyMedia,
       ...(pilotCtx ? { pilotTopicWarmth: pilotCtx } : {}),
     }
     const messages = buildChatMessages(contactWithTone, incoming, genMedia, mediaAnalysis.text, config.aiSkills || [], promptOpts)
@@ -3294,7 +4189,7 @@ class AiService {
     const baseChance = Number.isFinite(twoChanceRaw) ? Math.min(1, Math.max(0, twoChanceRaw)) : 0.35
     // 打招呼、问好或简单应答，或明确关闭双消息（baseChance <= 0），或经济模式关闭双消息尾巴，或命中硬信号/试点触发点B一律不追发第二条
     const pilotSuppressTwo = Boolean(pilotCtx && (skipTextChecksForPilotPureEmoji || pilotCtx.warmthResult?.unreceivedPrevious || pilotCtx.shouldSwitchTopic))
-    const twoChance = (isGreeting || baseChance <= 0 || !modeConfig.twoMessageEnabled || contactWithTone._disableJoke || hardSignals.hit || pilotSuppressTwo)
+    const twoChance = (isGreeting || isMetadataOnlyMedia || baseChance <= 0 || !modeConfig.twoMessageEnabled || contactWithTone._disableJoke || hardSignals.hit || pilotSuppressTwo)
       ? 0
       : (hasMediaContext ? Math.max(baseChance, 0.65) : baseChance)
     if (twoChance > 0 && Math.random() < twoChance) {
@@ -3397,6 +4292,36 @@ class AiService {
     if (!skipTextChecksForPilotPureEmoji && !isValidChineseChatReply(text)) {
       this.storage.addLog?.({ type: 'ai_reply_rejected', message: `${contact?.name || '联系人'} 的回复存在语言异常或英文乱码（${text.slice(0, 30)}），已终极拦截拒发`, detail: { rejectedText: text, model: provider.model } })
       return { ok: true, text: '', text2: '', labeledText: '', skipped: true, rejected: true, model: provider.model, provider: provider.name, aiLabel: aiLabel(provider), showAiModelLabel, elapsedMs: Date.now() - started, tokens: usageTracker }
+    }
+    // 元数据-only 视频护栏：绝不允许凭作者名/标题词编造画面或内容断言
+    if (isMetadataOnlyMedia && !skipTextChecksForPilotPureEmoji) {
+      const metaCheck = hasMetadataOnlyContentFabrication(text, {
+        title: media.videoPageTitle || '',
+        description: media.videoPageDescription || '',
+      })
+      if (metaCheck.fabricated) {
+        this.storage.addLog?.({
+          type: 'ai_reply_rejected',
+          message: `${contact?.name || '联系人'} 的纯元数据视频回复疑似凭标题/作者名编造内容（${metaCheck.reason}），已拦截跳过`,
+          detail: { rejectedText: text, reason: metaCheck.reason, hitToken: metaCheck.hitToken || '', model: provider.model },
+        })
+        return {
+          ok: true,
+          text: '',
+          text2: '',
+          labeledText: '',
+          skipped: true,
+          rejected: true,
+          rejectedReason: metaCheck.reason,
+          metadataOnly: true,
+          model: provider.model,
+          provider: provider.name,
+          aiLabel: aiLabel(provider),
+          showAiModelLabel,
+          elapsedMs: Date.now() - started,
+          tokens: usageTracker,
+        }
+      }
     }
 
     // 私信成功生成草稿后更新联系人本地记忆（Piggyback delta + 轮次/情绪/档位，写入失败或增量坏掉绝不阻塞主回复）
@@ -3806,10 +4731,11 @@ class AiService {
     const rawRecent = normalizeLearnedMessages(messages).slice(-60)
     const { messages: recent } = stripMediaRoundMessages(rawRecent)
     const hasSubstantiveContact = recent.some((m) => isSubstantiveContactMessage(m))
-    const existingTexts = (Array.isArray(existing) ? existing : [])
-      .map(factText)
-      .filter(Boolean)
-      .filter((text) => !FACT_NOISE_RE.test(text))
+    const cleanedExisting = cleanContactFacts(
+      (Array.isArray(existing) ? existing : []).map(factText).filter(Boolean),
+      { dedupe: true },
+    )
+    const existingTexts = cleanedExisting.facts.map(factText).filter(Boolean)
     if (!recent.length || !hasSubstantiveContact) return { ok: true, facts: existingTexts.map((text) => ({ at: new Date().toISOString(), text })) }
     const transcript = recent.map((item) => `${item.role === 'me' ? '我' : '对方'}：${item.text}`).join('\n')
     const context = existingTexts.length ? `\n已记住的事实（去重后合并，被推翻的按新消息为准）：${existingTexts.join('；')}` : ''
@@ -3818,9 +4744,10 @@ class AiService {
         role: 'system',
         content: `<role>从私信聊天记录中提炼值得长期记住的对方信息。</role>
 <rules>
-- 只提炼“已确认”的内容：称呼、工作/学业、家庭、身体/健康、兴趣喜好、近期规划、习惯、住所城市等明确提及的事实。
-- 不提炼猜测、玩笑，也不提炼账号本人自己说过的话。
-- 每条必须是对对方的具体描述，不要输出"没有提到…"这类说明性文字。
+- 只提炼【对方：】亲口确认的长期事实：称呼、工作/学业、家庭、身体/健康、兴趣喜好、近期规划、习惯、住所城市等明确提及的事实。
+- 严禁提炼【我：】发出的任何内容（尤其是我方发出的天气预报、温度、穿衣/喝水提醒、问候祝福语、社会新闻或热点），绝对不能把“我”说的话当成对方事实！
+- 严禁输出英文推理或元说明，严禁输出"未提及…"、"没有提到…"、"以下是提炼出的…"、"已记住的事实："这类否定式或元残片。
+- 不提炼猜测、玩笑、纯视频/表情占位。
 </rules>
 <output_format>用极短的中文短语写每条事实，各条之间用"；"隔开一次性输出。没有值得记住的就只输出“无”。${context}</output_format>`,
       },
@@ -3831,9 +4758,9 @@ class AiService {
       .map((line) => line.replace(/^[-•·]\s*/, '').trim())
       .filter((line) => line && !/^(?:无|暂无|没有)$/.test(line))
       .filter((line) => line.length >= 4 && line.length <= 60)
-      .filter((line) => !FACT_NOISE_RE.test(line))
-    const merged = [...mined, ...existingTexts.filter((text) => !mined.some((item) => item.includes(text) || text.includes(item)))]
-    const facts = [...new Set(merged)].slice(-30).map((text) => ({ at: new Date().toISOString(), text }))
+      .filter((line) => !isPollutedFactText(line))
+    const dedupedMerged = cleanContactFacts([...new Set([...existingTexts, ...mined])], { dedupe: true })
+    const facts = dedupedMerged.facts.map(factText).filter(Boolean).slice(-30).map((text) => ({ at: new Date().toISOString(), text }))
     if (!isPublicComment && !isPublicCommentContext({ name }) && this.storage.get().settings?.longTermMemory !== false) {
       try { this.memory.syncMinedFacts({ name }, facts) } catch { /* ignore */ }
     }
@@ -4234,7 +5161,27 @@ ${topicsText}
       return rank(a) - rank(b)
     })
 
-    // 取材 1：已核实带 source_quote 的 facts
+    // 跨天防重复台账（近 7 天）：优先读取联系人在 storage 中的持久台账，合并入参 contact 与内存缓存
+    const contactName = String(contact?.name || '').trim()
+    const storageContacts = Array.isArray(config.contacts) ? config.contacts : []
+    const storedContact = contactName ? storageContacts.find((c) => c && c.name === contactName) : null
+    const todayDateKey = `${new Date(nowMs).getFullYear()}-${String(new Date(nowMs).getMonth() + 1).padStart(2, '0')}-${String(new Date(nowMs).getDate()).padStart(2, '0')}`
+    const ledger7d = normalizeSparkLedger([
+      ...(Array.isArray(storedContact?.learning?.sparkAnchorLedger) ? storedContact.learning.sparkAnchorLedger : []),
+      ...(Array.isArray(contact?.learning?.sparkAnchorLedger) ? contact.learning.sparkAnchorLedger : []),
+      ...(contactName ? (this._sparkAnchorLedgerByName.get(contactName) || []) : []),
+    ], nowMs)
+    // 跨天防重复：仅把非当日的近 7 天记录计入已用锚点与跨天防复读池（保留同日单元测试多次调用的幂等语义）
+    const priorLedgerEntries7d = ledger7d.filter((e) => {
+      if (e.fallback) return false
+      const d = new Date(e.ts)
+      const dk = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+      return dk !== todayDateKey
+    })
+    const usedLedgerEntries7d = priorLedgerEntries7d
+    const usedAnchors7d = [...new Set(usedLedgerEntries7d.flatMap((e) => e.anchorTexts || []).filter(Boolean))]
+
+    // 取材 1：已核实带 source_quote 且未污染、7 天内未用过的 facts
     const rawSparkMsgs = Array.isArray(contact?.learning?.messages) ? contact.learning.messages : []
     const sparkRawMediaRoundIdx = collectMediaRoundMessageIndexes(rawSparkMsgs)
     const verifiedFacts = []
@@ -4244,8 +5191,9 @@ ${topicsText}
       const quote = String(f.source_quote || '').trim()
       if (!quote || quote.length < 2) return
       if (f.expires_at && new Date(f.expires_at).getTime() <= nowMs) return
-      if (FACT_NOISE_RE.test(f.text)) return
+      if (isPollutedFactText(f.text)) return
       if (isMediaDerivedFact(f, rawSparkMsgs, sparkRawMediaRoundIdx)) return
+      if (isAnchorUsedInLedger(f.text, f.id || '', usedLedgerEntries7d)) return
       if (!seenFactText.has(f.text)) {
         seenFactText.add(f.text)
         verifiedFacts.push({ ...f, source_quote: quote })
@@ -4261,30 +5209,48 @@ ${topicsText}
       collectVerifiedFact(f)
     }
 
-    // 取材 2：未完话题 topicLog / unfinishedTopics
+    // 取材 2：未完话题 topicLog / unfinishedTopics（剔除污染与 7 天已用锚点）
     const unfinishedTopics = []
     const seenTopicText = new Set()
     const collectTopic = (t) => {
       if (isMediaDerivedTopic(t, rawSparkMsgs)) return
       const txt = cleanTopicSummary(t?.text || t)
-      if (!txt || FACT_NOISE_RE.test(txt) || seenTopicText.has(txt)) return
+      if (!txt || isPollutedFactText(txt) || seenTopicText.has(txt)) return
       if (t?.expires_at && new Date(t.expires_at).getTime() <= nowMs) return
+      if (isAnchorUsedInLedger(txt, t?.id || '', usedLedgerEntries7d)) return
       seenTopicText.add(txt)
-      unfinishedTopics.push({ text: txt, at: t?.at || '' })
+      unfinishedTopics.push({ text: txt, at: t?.at || '', id: t?.id || '' })
     }
     for (const t of (contactMem?.unfinishedTopics || [])) collectTopic(t)
     for (const t of (contact?.memory?.unfinishedTopics || [])) collectTopic(t)
     for (const t of (contact?.learning?.topicLog || []).slice(-5)) collectTopic(t)
 
-    // 取材 3：最近对话片段（剔除纯媒体/媒体轮/续火花占位）
+    // 取材 3：最近对话片段（剔除纯媒体/媒体轮/续火花占位；锚点与溯源池严格只收对方实质消息，绝不用我方旧话自我强化）
     const learnedMsgs = normalizeLearnedMessages(rawSparkMsgs)
     const { messages: nonMediaLearnedMsgs } = stripMediaRoundMessages(learnedMsgs)
+    const recentSparkFromLedger = usedLedgerEntries7d.map((e) => e.text).filter(Boolean).slice(-3)
+    const recentSparkBackfill = recentSparkFromLedger.length < 3
+      ? nonMediaLearnedMsgs
+          .filter((m) => m.role === 'me')
+          .map((m) => stripAiPrefix(String(m?.text || '')).trim())
+          .filter((txt) => [...txt].length >= 6 && !isMediaPlaceholder(txt))
+          .slice(-(3 - recentSparkFromLedger.length))
+      : []
+    const recentSparkTexts = [...new Set([...recentSparkFromLedger, ...recentSparkBackfill])].slice(-3)
+
     const recentSnippets = nonMediaLearnedMsgs
       .filter((m) => {
         const txt = String(m?.text || '').trim()
-        return Boolean(txt) && !isMediaPlaceholder(txt) && !isMediaSharePlaceholder(m) && !/^\[续火花\]$/.test(txt)
+        if (!txt || isMediaPlaceholder(txt) || isMediaSharePlaceholder(m) || /^\[续火花\]$/.test(txt)) return false
+        if (m.role === 'me' && recentSparkTexts.includes(txt)) return false
+        return true
       })
       .slice(-6)
+    const substantiveContactSnippets = recentSnippets.filter((m) => (
+      m.role === 'contact'
+      && isSubstantiveContactMessage(m)
+      && !isAnchorUsedInLedger(m.text, '', usedLedgerEntries7d)
+    ))
 
     const isPilot = isTopicWarmthPilot(contact, config.settings)
     let pilotSparkCtx = null
@@ -4311,7 +5277,7 @@ ${topicsText}
           canSwitchTopicToday: warmthResult.canSwitchTopicToday,
         },
       })
-      const cleanedMaterials = cleanFilteredTopicMaterials({
+      const cleanedMaterialsRaw = cleanFilteredTopicMaterials({
         contact,
         contactMemory: contactMem,
         messages: rawMsgsForPilot,
@@ -4319,6 +5285,10 @@ ${topicsText}
         now: nowMs,
         allowCurrentMediaTitle: '',
       })
+      const cleanedMaterials = {
+        ...cleanedMaterialsRaw,
+        available: (cleanedMaterialsRaw.available || []).filter((item) => !isAnchorUsedInLedger(item.text, item.id, usedLedgerEntries7d)),
+      }
       const shouldSwitchTopic = Boolean(
         (warmthResult.verdict === 'cold' || warmthResult.unreceivedPrevious)
         && warmthResult.canSwitchTopicToday
@@ -4354,12 +5324,20 @@ ${topicsText}
       }
     }
 
-    const anchors = [
-      ...verifiedFacts.map((f) => f.text),
-      ...unfinishedTopics.map((t) => t.text),
-      ...recentSnippets.map((m) => m.text),
-      ...(pilotSparkCtx ? pilotSparkCtx.cleanedMaterials.available.map((m) => m.text) : []),
-    ].filter(Boolean)
+    const pilotAvailableItems = pilotSparkCtx ? pilotSparkCtx.cleanedMaterials.available : []
+    const anchorItems = [
+      ...verifiedFacts.map((f) => ({ id: f.id || '', text: f.text })),
+      ...unfinishedTopics.map((t) => ({ id: t.id || '', text: t.text })),
+      ...substantiveContactSnippets.map((m) => ({ id: '', text: m.text })),
+      ...pilotAvailableItems.map((m) => ({ id: m.id || '', text: m.text })),
+    ].filter((x) => x.text)
+    const anchors = anchorItems.map((x) => x.text)
+    const isEmptyMaterialPool = (
+      verifiedFacts.length === 0
+      && unfinishedTopics.length === 0
+      && substantiveContactSnippets.length === 0
+      && pilotAvailableItems.length === 0
+    )
 
     const stylePool = stripMediaRoundMessages(normalizeLearnedMessages(
       Array.isArray(contact?.learning?.styleMessages) && contact.learning.styleMessages.length
@@ -4378,6 +5356,12 @@ ${topicsText}
     const snippetsText = recentSnippets.length
       ? recentSnippets.map((m) => `- ${m.role === 'me' ? '我' : '对方'}：${m.text}`).join('\n')
       : '（无近期有效对话片段）'
+    const recentSparkBlock = recentSparkTexts.length
+      ? `\n\n【近几日已发过的续火花消息（严禁复读相同句式、核心词或切入角度）】\n${recentSparkTexts.map((t, i) => `${i + 1}. ${t}`).join('\n')}`
+      : ''
+    const emptyPoolNotice = isEmptyMaterialPool
+      ? '\n\n【注意】当前无已核实事实或话题锚点：只许写 1 句纯日常短问候，严禁猜测或预设对方的任何喜好、关系、习惯、共同经历、地点或数字细节！'
+      : ''
 
     const openerTypesBlock = Object.values(OPENER_TYPES)
       .map((item, idx) => `${idx + 1}. ${item.name}（${item.id}）：${item.definition} 例：「${item.example}」`)
@@ -4401,17 +5385,17 @@ ${topicsText}
 ${openerTypesBlock}
 
 【硬规则】
-- 一两句短话，第一句不超过 30 字，且第一句必须带上述事实/未完话题/近期对话里的具体锚点。
+- 只要 1 句口语短话：全篇不超过 36 字，第一句不超过 24 字，且必须带上述事实/未完话题/对方对话里的具体锚点（若无锚点则只发纯日常短问候）。
 - 全篇最多 1 个问句，且问句必须放在末尾。
-- 绝对禁止以夸赞开场。
-- 语气贴合该联系人历史风格，像熟人随口接话，自然口语。
+- 严禁正式两段式查户口问句（如「话说……。平时你还……，还是……？」或「……。最近有没有……？」），严禁「话说/突然想起/平时你还/基本各忙各的」等书面连接词。
+- 严格模仿【账号本人常用语气】的句长和口语词，像熟人随口丢过去的一句轻话，不要以夸赞开场。
 - 严禁以下六类禁用开场：
 ${bannedTypesBlock}
 
 <anti_fabrication>
 防编造铁律：
-1. 只能引用下面给出的带 source_quote 出处的事实、未完话题 topicLog 与最近对话片段。
-2. 绝对禁止编造任何上面没出现过的地点、事件、宠物、工作、约定或外部新闻。
+1. 只能引用下面给出的带 source_quote 出处的事实、未完话题 topicLog 与对方最近消息片段。
+2. 绝对禁止编造任何上面没出现过的个人喜好、身份关系、共同经历、具体数量细节、地点、事件、宠物或工作。
 3. 只输出 1 条纯文本短消息，不要引号、不要前缀、不要解释、不要括号说明。
 </anti_fabrication>${pilotSparkCtx
       ? `\n${pilotSparkCtx.styleBlock}\n${pilotSparkCtx.emojiBlock}${sparkEmojiSceneBlock ? `\n${sparkEmojiSceneBlock}` : ''}\n${pilotSparkCtx.topicBlock}`
@@ -4426,21 +5410,69 @@ ${factsText}
 ${topicsText}
 
 【最近对话片段】
-${snippetsText}${pilotSparkCtx ? `\n\n${pilotSparkCtx.timelineBlock}` : ''}
+${snippetsText}${pilotSparkCtx ? `\n\n${pilotSparkCtx.timelineBlock}` : ''}${recentSparkBlock}${emptyPoolNotice}
 
 【说话风格参考】
 对方近期消息：${contactStyleSamples.join(' / ') || '日常口语'}
-账号本人常用语气：${ownerStyleSamples.join(' / ') || '轻松自然短句'}
+账号本人常用语气（严格贴合此句长与口语）：${ownerStyleSamples.join(' / ') || '轻松自然短句'}
 
-请严格按照上述规则生成 1 条续火花短消息（1 到 2 句纯文本，第一句 <=30 字且带具体锚点，全篇最多 1 个问句放末尾）：`
+请严格按照上述规则生成 1 条续火花短消息（1 句口语短话，全篇 <=36 字、第一句 <=24 字，严禁两段式查户口和编造前提）：`
 
     const MAX_OPENER_ATTEMPTS = 3
     let lastOpenerViolations = []
 
+    const groundedMem = {
+      callName: contactMem?.callName || '',
+      facts: verifiedFacts,
+      mentionedEvents: [],
+      preferences: [],
+      unfinishedTopics: unfinishedTopics.map((t) => ({ text: t.text, at: t.at })),
+      recentSummary: [],
+    }
+    const groundedCorpus = [
+      ...verifiedFacts.map((f) => `${f.text} ${f.source_quote}`),
+      ...unfinishedTopics.map((t) => t.text),
+      ...substantiveContactSnippets.map((m) => m.text),
+      ...pilotAvailableItems.map((m) => m.text),
+    ].join('\n')
+    const relationCorpus = [
+      groundedCorpus,
+      contact?.profile?.relationship || '',
+      contact?.profile?.relation || '',
+    ].filter(Boolean).join('\n')
+
+    const makeFallbackResult = (winner, usage, attemptsUsed, reasonCode, rejectedText, violations) => {
+      const fallbackText = pickSparkFallbackGreeting(nowMs)
+      this.storage.addLog?.({
+        type: 'spark_task_draft_opener_fallback',
+        message: `${contact?.name || '联系人'} 的续火花校验未通过（${reasonCode}），已回退普通问候`,
+        detail: {
+          name: contact?.name || '',
+          attempts: attemptsUsed,
+          reason: reasonCode,
+          lastViolations: violations,
+          rejectedText,
+          fallbackText,
+          model: winner.model,
+        },
+      })
+      return {
+        ok: true,
+        text: fallbackText,
+        anchors: [],
+        openerType: 'fallback_greeting',
+        fallback: true,
+        attempts: attemptsUsed,
+        model: winner.model,
+        provider: winner.name,
+        usage,
+      }
+    }
+
     for (let attempt = 1; attempt <= MAX_OPENER_ATTEMPTS; attempt += 1) {
       const attemptUserPrompt = attempt === 1
         ? userPrompt
-        : `${userPrompt}\n\n【重试提示】上一次生成未通过开场策略校验（${lastOpenerViolations.join(',')}），请严格确保第一句不超过30字且包含给定锚点实词，避免无锚点寒暄或禁用开场。`
+        : `${userPrompt}\n\n【重试提示】上一次生成未通过校验（${lastOpenerViolations.join(',')}）：请严格写成单句短话（全篇<=36字、首句<=24字），禁两段式查户口和书面连接词，禁复读近几日消息或已用锚点，严禁编造素材池外任何喜好/关系/经历/数字。`
 
       let winner = null
       let out = null
@@ -4545,6 +5577,7 @@ ${snippetsText}${pilotSparkCtx ? `\n\n${pilotSparkCtx.timelineBlock}` : ''}
         return null
       }
 
+      // 1. 开场策略校验（红线 validateOpener）
       const openerCheck = validateOpener(candidateText, { anchors })
       if (!openerCheck.ok) {
         lastOpenerViolations = openerCheck.violations
@@ -4560,49 +5593,12 @@ ${snippetsText}${pilotSparkCtx ? `\n\n${pilotSparkCtx.timelineBlock}` : ''}
           },
         })
         if (attempt < MAX_OPENER_ATTEMPTS) continue
-
-        const fallbackText = pickSparkFallbackGreeting(nowMs)
-        this.storage.addLog?.({
-          type: 'spark_task_draft_opener_fallback',
-          message: `${contact?.name || '联系人'} 的续火花开场校验连续 ${MAX_OPENER_ATTEMPTS} 次未通过，回退普通问候`,
-          detail: {
-            name: contact?.name || '',
-            attempts: MAX_OPENER_ATTEMPTS,
-            lastViolations: openerCheck.violations,
-            rejectedText: candidateText,
-            fallbackText,
-            model: winner.model,
-          },
-        })
-        return {
-          ok: true,
-          text: fallbackText,
-          anchors: [],
-          openerType: 'fallback_greeting',
-          fallback: true,
-          attempts: MAX_OPENER_ATTEMPTS,
-          model: winner.model,
-          provider: winner.name,
-          usage,
-        }
+        return makeFallbackResult(winner, usage, MAX_OPENER_ATTEMPTS, 'opener_rejected', candidateText, openerCheck.violations)
       }
 
-      // 防编造出处自检
-      const groundedMem = {
-        callName: contactMem?.callName || '',
-        facts: verifiedFacts,
-        mentionedEvents: [],
-        preferences: [],
-        unfinishedTopics: unfinishedTopics.map((t) => ({ text: t.text, at: t.at })),
-        recentSummary: [],
-      }
+      // 2. 前提溯源校验 + 防编造出处自检（优先于语气校验，确保编造前提准确落入 spark_task_draft_fabrication_rejected）
+      const premiseCheck = validateSparkPremiseGrounding(candidateText, { groundedCorpus, relationCorpus })
       const recallCheck = checkMemoryRecallGuard(candidateText, groundedMem, { facts: verifiedFacts }, nowMs)
-      const groundedCorpus = [
-        ...verifiedFacts.map((f) => `${f.text} ${f.source_quote}`),
-        ...unfinishedTopics.map((t) => t.text),
-        ...recentSnippets.map((m) => m.text),
-        ...(pilotSparkCtx ? pilotSparkCtx.cleanedMaterials.available.map((m) => m.text) : []),
-      ].join('\n')
 
       const ENTITY_NOUN_RE = /(?:北京|上海|广州|深圳|杭州|成都|重庆|武汉|西安|南京|银川|郑州|医院|住院|手术|生病|发烧|离职|辞职|面试|考试|考研|考公|搬家|结婚|离婚|分手|演唱会|机票|高铁|出差|加班|猫|狗|宠物|咖啡机|吉他|相机|驾照|驾校|毕业|生日|旅游|露营|火锅|奶茶)/g
       const mentionedEntities = candidateText.match(ENTITY_NOUN_RE) || []
@@ -4614,25 +5610,65 @@ ${snippetsText}${pilotSparkCtx ? `\n\n${pilotSparkCtx.timelineBlock}` : ''}
         return toks.length > 0 && !toks.some((tok) => groundedCorpus.toLowerCase().includes(tok))
       })
 
-      const memoryClaimMatch = candidateText.match(/(?:上次|之前|记得|听说|你提过|你说过|你之前|那次|当时)([^，。！？!?]{2,20})/)
-      let ungroundedMemoryRef = false
-      if (memoryClaimMatch) {
-        const refTokens = extractAnchorTokens(memoryClaimMatch[1])
-        if (refTokens.length > 0 && !refTokens.some((tok) => groundedCorpus.toLowerCase().includes(tok))) {
-          ungroundedMemoryRef = true
+      if (!premiseCheck.ok) {
+        const reason = premiseCheck.reason || 'ungrounded_premise'
+        lastOpenerViolations = premiseCheck.violations
+        this.storage.addLog?.({
+          type: 'spark_task_draft_fabrication_rejected',
+          message: `${contact?.name || '联系人'} 的续火花文案触发前提溯源防编造自检（${reason}），已拦截`,
+          detail: { name: contact?.name || '', reason, violations: premiseCheck.violations, rejectedText: candidateText, attempt, maxAttempts: MAX_OPENER_ATTEMPTS },
+        })
+        if (isEmptyMaterialPool) {
+          return makeFallbackResult(winner, usage, attempt, `empty_material_pool:${reason}`, candidateText, premiseCheck.violations)
         }
+        if (attempt < MAX_OPENER_ATTEMPTS) continue
+        return makeFallbackResult(winner, usage, MAX_OPENER_ATTEMPTS, reason, candidateText, premiseCheck.violations)
       }
 
-      if (recallCheck.blocked || ungroundedEntity || ungroundedQuote || ungroundedMemoryRef) {
+      if (recallCheck.blocked || ungroundedEntity || ungroundedQuote) {
         const reason = recallCheck.blocked
           ? recallCheck.reason
-          : (ungroundedEntity ? `ungrounded_entity:${ungroundedEntity}` : (ungroundedQuote ? `ungrounded_quote:${ungroundedQuote}` : 'ungrounded_memory_reference'))
+          : (ungroundedEntity ? `ungrounded_entity:${ungroundedEntity}` : `ungrounded_quote:${ungroundedQuote}`)
         this.storage.addLog?.({
           type: 'spark_task_draft_fabrication_rejected',
           message: `${contact?.name || '联系人'} 的续火花文案触发防编造自检（${reason}），已拦截`,
           detail: { name: contact?.name || '', reason, rejectedText: candidateText },
         })
+        if (isEmptyMaterialPool) {
+          return makeFallbackResult(winner, usage, attempt, `empty_material_pool:${reason}`, candidateText, [reason])
+        }
         return null
+      }
+
+      // 3. 语气收紧 + 7天锚点不复用 + 近3条防近重复
+      const toneCheck = validateSparkToneAndFormat(candidateText)
+      const reuseCheck = checkSparkAnchorReuse(candidateText, { usedAnchors7d, unusedAnchors: anchors })
+      const dupCheck = isSparkNearDuplicate(candidateText, recentSparkTexts)
+      if (!toneCheck.ok || reuseCheck.reused || dupCheck.duplicate) {
+        const violations = [
+          ...toneCheck.violations,
+          ...(reuseCheck.reused ? [`repeat_anchor_7d:${reuseCheck.matchedToken}`] : []),
+          ...(dupCheck.duplicate ? ['near_duplicate_spark'] : []),
+        ]
+        lastOpenerViolations = violations
+        this.storage.addLog?.({
+          type: 'spark_task_draft_opener_rejected',
+          message: `${contact?.name || '联系人'} 的续火花文案未通过语气/防重校验（${violations.join(',')}）`,
+          detail: {
+            name: contact?.name || '',
+            violations,
+            text: candidateText,
+            attempt,
+            maxAttempts: MAX_OPENER_ATTEMPTS,
+            ...(dupCheck.duplicate ? { matchedText: dupCheck.matchedText, jaccard: dupCheck.jaccard, lcsLen: dupCheck.lcsLen } : {}),
+            ...(reuseCheck.reused ? { matchedAnchor: reuseCheck.matchedAnchor } : {}),
+          },
+        })
+        if (isEmptyMaterialPool) {
+          return makeFallbackResult(winner, usage, attempt, `empty_material_pool:${violations[0] || 'tone_rejected'}`, candidateText, violations)
+        }
+        if (attempt < MAX_OPENER_ATTEMPTS) continue
+        return makeFallbackResult(winner, usage, MAX_OPENER_ATTEMPTS, violations[0] || 'style_or_repeat_rejected', candidateText, violations)
       }
 
       let pilotHasEmoji = false
@@ -4660,6 +5696,35 @@ ${snippetsText}${pilotSparkCtx ? `\n\n${pilotSparkCtx.timelineBlock}` : ''}
         }
         try { this.memory.recordTopicWarmthState(contact, nextPilotState, nowMs) } catch { /* ignore */ }
         this.syncPilotTopicWarmthToContact(contact.name, nextPilotState)
+      }
+
+      // 记录近 7 天续火花锚点与文本台账（保守记录已采纳草稿，跨天自动持久化到 contact.learning.sparkAnchorLedger）
+      if (contactName) {
+        const { matchedTexts, matchedIds } = extractSparkMatchedAnchors(candidateText, anchorItems)
+        const nextLedger = normalizeSparkLedger([
+          ...ledger7d,
+          {
+            at: new Date(nowMs).toISOString(),
+            ts: nowMs,
+            text: candidateText,
+            anchorIds: matchedIds,
+            anchorTexts: matchedTexts,
+          },
+        ], nowMs)
+        this._sparkAnchorLedgerByName.set(contactName, nextLedger)
+        if (storedContact && this.storage?.update) {
+          try {
+            const latestContacts = Array.isArray(this.storage.get()?.contacts) ? this.storage.get().contacts : []
+            if (latestContacts.some((c) => c && c.name === contactName)) {
+              const updatedContacts = latestContacts.map((c) => (
+                c && c.name === contactName
+                  ? { ...c, learning: { ...(c.learning || {}), sparkAnchorLedger: nextLedger } }
+                  : c
+              ))
+              this.storage.update({ contacts: updatedContacts })
+            }
+          } catch { /* ignore */ }
+        }
       }
 
       return {
@@ -4777,4 +5842,15 @@ module.exports = {
   checkMemoryRecallGuard,
   RECALL_TRIGGER_RE,
   hasDeferralPhrase,
+  isMetadataOnlyMediaSummary,
+  hasMetadataOnlyContentFabrication,
+  classifyFactPollution,
+  isPollutedFactText,
+  cleanContactFacts,
+  cleanContactsFacts,
+  validateSparkPremiseGrounding,
+  validateSparkToneAndFormat,
+  isSparkNearDuplicate,
+  checkSparkAnchorReuse,
+  pickSparkFallbackGreeting,
 }

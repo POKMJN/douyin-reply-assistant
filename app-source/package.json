@@ -1,8 +1,11 @@
 {
   "name": "douyin-reply-assistant",
-  "version": "1.3.2",
+  "version": "1.3.3",
   "description": "本地运行的抖音私信自动回复助手",
   "main": "electron/main.cjs",
   "type": "module",
-  "dependencies": {}
+  "dependencies": {},
+  "scripts": {
+    "build:installer": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/build-installer.ps1"
+  }
 }

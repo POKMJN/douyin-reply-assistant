@@ -2,3 +2,5 @@ node_modules/
 test-artifacts/
 *.jsonl
 electron-stub.cjs
+dist-installer/
+installer-stage/
