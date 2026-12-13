@@ -585,23 +585,15 @@ test('6. 元数据-only 视频护栏：冰岛形态精确判定并拦截凭作�
     }
     storage.update({ providers: makeProviders(), contacts: [contact] })
 
-    // 6b. 冰岛形态端到端拦截：mock 返回「这也太美了吧，看着都想去冰岛了呢」→ 拦截跳过且不污染 mediaLog
-    let replyMode = 'fabricate'
-    const capturedPrompts = []
+    // 6b. 冰岛形态端到端拦截：首轮无画面/口播/评论信号直接静默跳过（零调用、不污染 mediaLog），次轮给诚实短回兜底
+    let apiCalls = 0
     const ai = new AiService(storage, {
       memoryDir: path.join(dir, 'mem'),
-      transport: async (_u, _o, bodyRaw) => {
-        const body = JSON.parse(bodyRaw)
-        capturedPrompts.push(body.messages)
-        if (replyMode === 'fabricate') {
-          return {
-            choices: [{ message: { content: '这也太美了吧，看着都想去冰岛了呢' } }],
-            usage: { prompt_tokens: 70, completion_tokens: 18, total_tokens: 88 },
-          }
-        }
+      transport: async () => {
+        apiCalls += 1
         return {
-          choices: [{ message: { content: '先收着了，晚点细看呀' } }],
-          usage: { prompt_tokens: 70, completion_tokens: 12, total_tokens: 82 },
+          choices: [{ message: { content: '这也太美了吧，看着都想去冰岛了呢' } }],
+          usage: { prompt_tokens: 70, completion_tokens: 18, total_tokens: 88 },
         }
       },
     })
@@ -616,29 +608,29 @@ test('6. 元数据-only 视频护栏：冰岛形态精确判定并拦截凭作�
       videoPageDescription: '冰岛于20261211发布在抖音，已经收获了35个喜欢',
     }
 
-    const rBlocked = await ai.draft({
+    const rRound1 = await ai.draft({
       contact: storage.get().contacts[0],
       incoming: '分享[视频]',
       videoFrames: icelandMedia,
     })
-    assert.equal(rBlocked.skipped, true)
-    assert.equal(rBlocked.rejected, true)
-    assert.equal(rBlocked.text, '')
-    assert.equal(rBlocked.metadataOnly, true)
-    assert.equal(capturedPrompts[0].some((m) => JSON.stringify(m).includes('仅获取到平台作者/日期/点赞元数据')), true)
+    assert.equal(rRound1.skipped, true)
+    assert.equal(rRound1.noSignalSkipped, true)
+    assert.equal(rRound1.text, '')
+    assert.equal(apiCalls, 0, '首轮无信号应静默跳过且零模型消耗')
     assert.equal((storage.get().contacts[0].learning.mediaLog || []).length, 0, '纯元数据视频不得污染 mediaLog')
 
-    // 6c. 安全无内容主张短反应放行且不追发第二条
-    replyMode = 'safe'
+    // 6c. 连续第 2 轮无信号：发出诚实短回兜底（<=18字、无假承诺、不追发第二条）
     storage.update({ settings: { ...storage.get().settings, twoMessageChance: 1 } })
-    const rSafe = await ai.draft({
+    const rRound2 = await ai.draft({
       contact: storage.get().contacts[0],
       incoming: '分享[视频]',
       videoFrames: icelandMedia,
     })
-    assert.equal(rSafe.ok, true)
-    assert.equal(rSafe.text, '先收着了，晚点细看呀')
-    assert.equal(rSafe.text2, '')
+    assert.equal(rRound2.ok, true)
+    assert.equal(rRound2.honestNoSignalFallback, true)
+    assert.ok([...rRound2.text].length <= 18)
+    assert.equal(rRound2.text.includes('先收着'), false)
+    assert.equal(rRound2.text2, '')
   } finally {
     providerCooldowns.clear()
     fs.rmSync(dir, { recursive: true, force: true })

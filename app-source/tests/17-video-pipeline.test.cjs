@@ -77,11 +77,13 @@ test('档位选择：M0–M4 与 M_ABORT 全分支、经济模式封顶与 >300s
   assert.ok(ts600[3] >= 270 && ts600[8] <= 330, '中6帧应落在中60s窗口(270..330s)')
   assert.ok(ts600[9] >= 570 && ts600[11] <= 600, '尾3帧应落在尾30s窗口(570..600s)')
 
-  // 4) 经济模式长视频 >30s 禁用 M2-Sampled：有口播走 M3，无口播走 M4
+  // 4) 经济模式长视频 >30s 禁用 M2-Sampled：有口播走 M3，无口播有帧走 M2-Half，无帧无口播有评论走 M4，仅标题算信号不足
   const rEcoLongSpeech = selectMediaTier({ mediaKind: 'video', modeConfig: eco, durationSec: 90, asr: { effectiveChars: 20, speechRate: 0.5 }, scene: { sceneCount: 12 } })
   assert.equal(rEcoLongSpeech.tier, TIERS.M3_SPEECH_LITE)
-  const rEcoLongSilent = selectMediaTier({ mediaKind: 'video', modeConfig: eco, durationSec: 90, asr: { effectiveChars: 0 }, scene: { sceneCount: 12 }, title: '街头摄影实拍' })
-  assert.equal(rEcoLongSilent.tier, TIERS.M4_TEXT_ONLY)
+  const rEcoLongComments = selectMediaTier({ mediaKind: 'video', modeConfig: eco, durationSec: 90, asr: { effectiveChars: 0 }, scene: { sceneCount: 12 }, rawComments: ['街头构图很有味道', '这视角拍得不错'] })
+  assert.equal(rEcoLongComments.tier, TIERS.M4_TEXT_ONLY)
+  const rEcoLongTitleOnly = selectMediaTier({ mediaKind: 'video', modeConfig: eco, durationSec: 90, asr: { effectiveChars: 0 }, scene: { sceneCount: 12 }, title: '街头摄影实拍' })
+  assert.equal(rEcoLongTitleOnly.tier, TIERS.M_ABORT_INSUFFICIENT)
 
   // 5) M3-SpeechLite 路径 A（低变口播直入）vs 路径 B（80-99% 从 M2-Sampled 降档，3 帧）
   assert.equal(isLowVariationSpeech({ asr: { effectiveChars: 45, speechRate: 1.8 }, scene: { sceneCount: 2, densityPer15s: 0.8 }, durationSec: 35 }), true)
@@ -95,9 +97,11 @@ test('档位选择：M0–M4 与 M_ABORT 全分支、经济模式封顶与 >300s
   assert.equal(rM3B.pathVariant, 'B')
   assert.deepEqual(buildFrameTimestampsForTier(TIERS.M3_SPEECH_LITE, 90, { pathVariant: 'B' }), [9, 45, 81])
 
-  // 6) 100% 触顶降 M4，M_ABORT 信号不足拒答
-  const r100Text = selectMediaTier({ mediaKind: 'video', modeConfig: b100, durationSec: 45, title: '今天路过菜市场买菜' })
+  // 6) 100% 触顶有口播/评论降 M4，仅有标题或信号不足则 M_ABORT 拒答
+  const r100Text = selectMediaTier({ mediaKind: 'video', modeConfig: b100, durationSec: 45, rawComments: ['菜市场烟火气十足', '早上逛最热闹了'] })
   assert.equal(r100Text.tier, TIERS.M4_TEXT_ONLY)
+  const r100TitleOnly = selectMediaTier({ mediaKind: 'video', modeConfig: b100, durationSec: 45, title: '今天路过菜市场买菜' })
+  assert.equal(r100TitleOnly.tier, TIERS.M_ABORT_INSUFFICIENT)
   const rAbort = selectMediaTier({ mediaKind: 'video', modeConfig: full, visualFailed: true, asr: { effectiveChars: 2 }, title: '', description: '' })
   assert.equal(rAbort.tier, TIERS.M_ABORT_INSUFFICIENT)
   const rEcoStranger = selectMediaTier({ mediaKind: 'video', modeConfig: eco, isFirstTouchStranger: true, frames: [] })
