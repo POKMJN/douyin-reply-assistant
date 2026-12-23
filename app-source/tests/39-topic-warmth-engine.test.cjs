@@ -216,7 +216,10 @@ test('3. 每天最多换话题 1 次、触发点 B 不追发与次日续火花�
       now: day1 + 60000,
     })
     assert.equal(res2.ok, true)
-    assert.ok(capturedPrompts[1].includes('今日换话题次数已达上限'), '同日第二次不得再次换话题')
+    assert.ok(
+      capturedPrompts[1].includes('今日换话题次数已达上限') || capturedPrompts[1].includes('绝不主动换话题'),
+      '同日第二次不得再次换话题（受每日上限或 hot 绝不换话题约束）',
+    )
 
     // 台账结算与 7 天冷却验证：她回「哦」未接住「喜欢看短剧」，进入 7 天冷却
     const memAfter = ai.getContactMemory(contact, { now: day1 + 60000 })
@@ -243,13 +246,19 @@ test('3. 每天最多换话题 1 次、触发点 B 不追发与次日续火花�
             { role: 'contact', text: '[早上好]', at: new Date(day1).toISOString() },
             { role: 'me', text: res1.text, at: new Date(day1 + 10000).toISOString() },
             { role: 'contact', text: '哦', at: new Date(day1 + 60000).toISOString() },
+            { role: 'me', text: '今天忙不忙', at: new Date(day2 - 6 * 3600000).toISOString() },
+            { role: 'contact', text: '还行', at: new Date(day2 - 5 * 3600000).toISOString() },
+            { role: 'me', text: '中午吃啥了', at: new Date(day2 - 4 * 3600000).toISOString() },
+            { role: 'contact', text: '随便吃的', at: new Date(day2 - 3 * 3600000).toISOString() },
+            { role: 'me', text: '下午忙吗', at: new Date(day2 - 2 * 3600000).toISOString() },
+            { role: 'contact', text: '先这样吧', at: new Date(day2 - 1 * 3600000).toISOString() },
           ],
         },
       },
       now: day2,
     })
     assert.ok(sparkRes?.ok, '次日续火花应成功生成')
-    assert.ok(sparkPrompts[0].includes('大学同学'), '7 天冷却中的「喜欢看短剧」不可复用，改用下一个真实素材')
+    assert.ok(sparkPrompts[0].includes('大学同学'), '14 天冷却中的「喜欢看短剧」不可复用，改用下一个真实素材')
     assert.equal(sparkPrompts[0].includes('喜欢看短剧'), false)
 
     // 第 9 天（超过 7 天冷却）：验证台账结算辅助函数确认过期冷却恢复

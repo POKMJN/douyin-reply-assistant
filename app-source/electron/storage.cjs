@@ -3,6 +3,7 @@ const path = require('node:path')
 const { sweepExpiredDismissedHooks } = require('./hook-suppression.cjs')
 const { emptyCostLedger } = require('./cost-gate.cjs')
 const { emptyProactiveEngineState, normalizeProactiveEngineState, DEFAULT_PROACTIVE_SETTINGS } = require('./proactive-engine.cjs')
+const { cleanLegacyFactItems, migrateTopicWarmthState } = require('./topic-warmth.cjs')
 
 // v2 数据模型。相对 v0.7.x 的变化：
 // - 移除：话题库(topicPool)、话题代问(inquiries)、视频分享(videoShare)、远程面板配置、
@@ -71,16 +72,28 @@ function normalizeContact(contact) {
     delete profile.modeOverride
   }
   const learning = { ...(contact.learning || {}) }
+  const rawMessages = Array.isArray(learning.messages) ? learning.messages : []
+  const rawFacts = Array.isArray(learning.facts) ? learning.facts : []
+  const cleanedFacts = cleanLegacyFactItems(rawFacts).facts
+  const hasTopicWarmth = Boolean(contact.topicWarmth && typeof contact.topicWarmth === 'object')
+  const migratedTopicWarmth = hasTopicWarmth
+    ? migrateTopicWarmthState(contact.topicWarmth, {
+        facts: cleanedFacts,
+        memory: contact.memory || null,
+        messages: rawMessages,
+      }).state
+    : undefined
   return {
     ...contact,
     profile,
     learning: {
       ...learning,
-      messages: Array.isArray(learning.messages) ? learning.messages : [],
+      messages: rawMessages,
       topicLog: Array.isArray(learning.topicLog) ? learning.topicLog : [],
       mediaLog: Array.isArray(learning.mediaLog) ? learning.mediaLog : [],
-      facts: Array.isArray(learning.facts) ? learning.facts : [],
+      facts: cleanedFacts,
     },
+    ...(hasTopicWarmth ? { topicWarmth: migratedTopicWarmth } : {}),
     turn: { ...emptyTurn(), ...(contact.turn || {}) },
   }
 }
