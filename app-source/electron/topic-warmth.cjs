@@ -5,9 +5,38 @@
 const DAY_MS = 24 * 60 * 60 * 1000
 const DEFAULT_PILOT_CONTACTS = Object.freeze(['有鼻子有眼👀'])
 const PILOT_START_DATE = '2026-12-08'
-const MATERIAL_COOLDOWN_DAYS = 7
+const MATERIAL_COOLDOWN_DAYS = 14
+const PENDING_EXPIRE_MS = 48 * 60 * 60 * 1000
+const ANCHOR_REPEAT_WINDOW_DAYS = 14
+const ANCHOR_REPEAT_MAX_DELIVERIES = 2
 const MAX_DAILY_TOPIC_SWITCH = 1
 const MAX_WEEKLY_PURE_EMOJI = 2
+
+const EVENT_SLOT_PATTERNS = Object.freeze([
+  { slot: 'health_checkup', keyword: '体检', re: /体检/, answerRe: /(?:早(?:就|都)?出来了|已经?出来|当然正常|都正常|挺正常|很正常|没啥事|没事|没问题|一切正常|结果正常)/ },
+  { slot: 'job_onboarding', keyword: '入职', re: /入职/, answerRe: /(?:还算?顺利|挺顺利|很顺利|挺顺手|很顺手|挺顺当|已入职|入职了|适应了|挺忙的|还行吧)/ },
+  { slot: 'interview', keyword: '面试', re: /面试/, answerRe: /(?:通过了|过了|挂了|没过|录用了|拿到?offer|等通知|挺顺利|很顺利|结束了)/i },
+  { slot: 'exam', keyword: '考试', re: /考试|考研|考公|驾照|科目[一二三四]/, answerRe: /(?:通过了|考过了|过了|没过|挂了|上岸了|考完了|出成绩|拿证了|结束了)/ },
+  { slot: 'medical_event', keyword: '复查', re: /手术|住院|急诊|看病|复查|化验/, answerRe: /(?:出院了|康复了|好多了|没事了|没啥事|挺正常|都正常|复查完|结束了|好了)/ },
+  { slot: 'moving', keyword: '搬家', re: /搬家|租房|退租/, answerRe: /(?:搬完了|安顿好|退完了|签好了|搞定了|收拾完|结束了)/ },
+  { slot: 'business_trip', keyword: '出差', re: /出差/, answerRe: /(?:回来了|到家了|结束了|忙完了|办完了|搞定了)/ },
+])
+
+const OUTCOME_FACT_RE = /(?:结果(?:都|挺|很|还)?(?:正常|出来|还好|没事|还行|不错|已出|挺好)|做过.{0,8}且.{0,8}(?:正常|没事|顺利|好了)|已(?:经)?(?:出来|完成|结束|搞定|办完|入职|通过|康复|出院|搬完|拿到|复查完)|(?:顺利|正常|合格|没事|没啥事|没问题|好了|康复|出院|搞定|办妥|结束了|都出来了|出来了呀|当然正常))/
+const ANSWER_RESULT_RE = /(?:早(?:就|都)?出来了|已经?出来|当然正常|都正常|挺正常|很正常|没啥事|没事|没问题|一切正常|结果正常|顺利|办完了|搞定了|结束了|通过了|出院了|康复了|搬完了|入职了|已经去了|去过了)/
+const GENERIC_ANCHOR_STOP_WORDS = new Set([
+  '关系', '朋友', '同学', '大学同学', '喜欢', '爱看', '爱吃', '爱喝', '平时', '最近', '近期',
+  '时候', '一下', '什么', '东西', '事情', '感觉', '觉得', '知道', '今天', '昨天', '前天',
+  '工作', '视频', '图集', '图片', '消息', '回复', '聊天', '分享', '关注', '提到', '表示',
+  '对方', '长期', '多次', '习惯', '状态', '内容', '进行', '要求', '使用',
+])
+
+const GARBAGE_MARKDOWN_RE = /(?:^|\s)#{1,6}\s+|\*\*[^*\n]{2,}\*\*|^```/
+const GARBAGE_GUIDE_RE = /(?:现在怎么处理|第一步[:：]|第二步[:：]|第三步[:：]|千万别再发第\s*\d+\s*条|已经连发\s*\d+\s*条)/
+const GARBAGE_PROMPT_RE = /(?:Given the instructions|Is there anything new confirmed|I've already established|Let me\b|Note:|Analysis:|Summary:|Based on the conversation|Here are the extracted|already mentioned|no new facts|system prompt|output_format|extract facts|as an ai|json format)/i
+const GARBAGE_TEMPLATE_RE = /^对方长期(?:仅|只)回复["“']?(?:早上好|嗨|你好)/
+const GARBAGE_EN_MULTI_WORD_RE = /[a-zA-Z]{2,}(?:\s+[a-zA-Z'’]{2,}){3,}/
+const MAX_FACT_LENGTH = 48
 
 const STOP_CONTENT_WORDS = new Set([
   '我们', '你们', '他们', '她们', '它们', '这个', '那个', '这些', '那些', '什么', '怎么', '怎样', '咋样',
@@ -194,6 +223,8 @@ function emptyTopicWarmthState() {
     dailySwitchDate: '',
     dailySwitchCount: 0,
     materialLedger: [],
+    resolvedMaterials: [],
+    resolvedEventSlots: [],
     emojiOnlyTimestamps: [],
     lastTopicSwitch: null,
     lastWarmth: null,
@@ -209,12 +240,20 @@ function normalizeTopicWarmthState(raw = {}) {
         id: String(item.id),
         text: String(item.text || '').slice(0, 120),
         sourceType: String(item.sourceType || ''),
+        category: String(item.category || ''),
         channel: String(item.channel || 'reply'),
         deliveredAt: String(item.deliveredAt || ''),
         caught: item.caught === true ? true : (item.caught === false ? false : null),
         settledAt: String(item.settledAt || ''),
+        settleReason: String(item.settleReason || ''),
       }))
       .slice(-40)
+    : []
+  const resolvedMaterials = Array.isArray(raw.resolvedMaterials)
+    ? [...new Set(raw.resolvedMaterials.map((x) => String(x || '').trim()).filter(Boolean))].slice(-80)
+    : []
+  const resolvedEventSlots = Array.isArray(raw.resolvedEventSlots)
+    ? [...new Set(raw.resolvedEventSlots.map((x) => String(x || '').trim()).filter(Boolean))].slice(-40)
     : []
   const emojiTs = Array.isArray(raw.emojiOnlyTimestamps)
     ? raw.emojiOnlyTimestamps.filter((ts) => typeof ts === 'string' && Number.isFinite(Date.parse(ts))).slice(-30)
@@ -224,6 +263,8 @@ function normalizeTopicWarmthState(raw = {}) {
     dailySwitchDate: typeof raw.dailySwitchDate === 'string' ? raw.dailySwitchDate : '',
     dailySwitchCount: Math.max(0, Math.floor(Number(raw.dailySwitchCount || 0) || 0)),
     materialLedger: ledger,
+    resolvedMaterials,
+    resolvedEventSlots,
     emojiOnlyTimestamps: emojiTs,
     lastTopicSwitch: raw.lastTopicSwitch && typeof raw.lastTopicSwitch === 'object' ? { ...raw.lastTopicSwitch } : null,
     lastWarmth: raw.lastWarmth && typeof raw.lastWarmth === 'object' ? { ...raw.lastWarmth } : null,
@@ -522,28 +563,24 @@ function evaluateTopicWarmth({
   }
 
   // 触发点 B：我方上一条（无论是否换话题）她没接
+  // v1.3.5 修复：
+  // 1) hot 判定下 unreceivedPrevious 不强制换话题；
+  // 2) 贴纸/纯表情/收尾信号不算「未接住」。
   const stateNorm = normalizeTopicWarmthState(topicWarmthState)
   const latestAll = normalizedMsgs.at(-1)
-  const prevBeforeLatest = normalizedMsgs.length >= 2 ? normalizedMsgs[normalizedMsgs.length - 2] : null
   const lastDelivered = stateNorm.materialLedger.at(-1)
   let unreceivedPrevious = false
-  if (lastDelivered && lastDelivered.caught === false) {
-    unreceivedPrevious = true
-  } else if (lastDelivered && lastDelivered.caught === null && latestAll?.role === 'contact') {
-    const matWords = extractContentWords(lastDelivered.text)
-    const caughtNow = !isGreetingOrEmojiOnly(latestAll.text)
-      && !isClosingPhrase(latestAll.text)
-      && (matWords.some((w) => latestAll.text.includes(w)) || [...latestAll.text].length >= 12)
-    if (!caughtNow) unreceivedPrevious = true
-  } else if (latestAll?.role === 'contact' && (isGreetingOrEmojiOnly(latestAll.text) || isClosingPhrase(latestAll.text))) {
-    if (prevBeforeLatest?.role === 'me' && !isMorningGreetingMessage(prevBeforeLatest)) {
+  if (verdict !== 'hot') {
+    const latestIsStickerOrClosing = Boolean(
+      latestAll?.role === 'contact' && (isGreetingOrEmojiOnly(latestAll.text) || isClosingPhrase(latestAll.text)),
+    )
+    if (lastDelivered && lastDelivered.caught === false) {
       unreceivedPrevious = true
-    } else if (s5GreetingStreak) {
-      unreceivedPrevious = true
-    }
-  } else if (latestAll?.role === 'me') {
-    // 续火花场景：最后一条是我方消息，且她一直未接住或此前已进入收尾/问候循环
-    if (s5GreetingStreak || (lastDelivered && lastDelivered.caught === null)) {
+    } else if (lastDelivered && lastDelivered.caught === null && latestAll?.role === 'contact' && !latestIsStickerOrClosing) {
+      const matWords = extractContentWords(lastDelivered.text)
+      const caughtNow = matWords.some((w) => latestAll.text.includes(w)) || [...latestAll.text].length >= 12
+      if (!caughtNow) unreceivedPrevious = true
+    } else if (latestAll?.role === 'me' && s5GreetingStreak) {
       unreceivedPrevious = true
     }
   }
@@ -624,6 +661,206 @@ function detectFactSlotAndPolarity(text) {
   return { slot: '', negative: isNegative }
 }
 
+function detectEventSlot(text) {
+  const s = String(text || '').trim()
+  if (!s) return ''
+  for (const item of EVENT_SLOT_PATTERNS) {
+    if (item.re.test(s)) return item.slot
+  }
+  return ''
+}
+
+function getEventKeywordForSlot(slot) {
+  const hit = EVENT_SLOT_PATTERNS.find((x) => x.slot === slot)
+  return hit ? hit.keyword : ''
+}
+
+function isOutcomeFactText(text) {
+  const s = String(text || '').trim()
+  if (!s) return false
+  return OUTCOME_FACT_RE.test(s)
+}
+
+function isOneOffEventMaterial(item) {
+  if (!item || typeof item !== 'object') return false
+  const cat = String(item.category || '').trim()
+  if (cat === 'history_event' || item.eventType === 'one_off') return true
+  return Boolean(detectEventSlot(item.text))
+}
+
+function classifyGarbageFact(rawText) {
+  const text = String(rawText || '').replace(/\s+/g, ' ').trim()
+  if (!text) return { garbage: true, reason: 'empty' }
+  if (GARBAGE_MARKDOWN_RE.test(text)) return { garbage: true, reason: 'markdown_residual' }
+  if (GARBAGE_GUIDE_RE.test(text)) return { garbage: true, reason: 'guide_template_residual' }
+  if (GARBAGE_PROMPT_RE.test(text) || GARBAGE_EN_MULTI_WORD_RE.test(text) || isNonChineseDominant(text) || REASONING_LEAK_RE.test(text)) {
+    return { garbage: true, reason: 'english_prompt_residual' }
+  }
+  if (GARBAGE_TEMPLATE_RE.test(text)) return { garbage: true, reason: 'template_sentence' }
+  if ([...text].length > MAX_FACT_LENGTH) return { garbage: true, reason: 'too_long' }
+  return { garbage: false, reason: '' }
+}
+
+function isGarbageFactText(rawText) {
+  return classifyGarbageFact(rawText).garbage
+}
+
+/**
+ * 存量垃圾事实清理（纯函数、幂等，不修改入参）。
+ */
+function cleanLegacyFactItems(facts = []) {
+  const list = Array.isArray(facts) ? facts : []
+  const kept = []
+  const removed = []
+  for (const item of list) {
+    const text = typeof item === 'string' ? item : String(item?.text || '')
+    const cls = classifyGarbageFact(text)
+    if (cls.garbage) {
+      removed.push({ text: text.slice(0, 120), reason: cls.reason })
+      continue
+    }
+    if (NEGATIVE_PSEUDO_FACT_RE.test(text) || NEGATIVE_PSEUDO_CLAUSE_RE.test(text) || FACT_NOISE_RE.test(text)) {
+      removed.push({ text: text.slice(0, 120), reason: 'negative_or_noise_pseudo_fact' })
+      continue
+    }
+    kept.push(item)
+  }
+  return { facts: kept, removed, changed: removed.length > 0 }
+}
+
+function extractMaterialAnchors(text) {
+  const s = stripAiTag(text)
+  if (!s) return []
+  const anchors = new Set()
+  const slot = detectEventSlot(s)
+  if (slot) {
+    const kw = getEventKeywordForSlot(slot)
+    if (kw) anchors.add(kw)
+  }
+  const stripped = s
+    .replace(/^(?:关系[：:]|月?\d{1,2}日|\d{1,2}月\d{1,2}日|近期|最近|之前|以前|喜欢看|喜欢吃|喜欢喝|喜欢|爱看|爱吃|爱喝|居住在|住在|做过|去了|去过)/, '')
+    .trim()
+  for (const w of extractContentWords(stripped || s)) {
+    if (w.length < 2 || w.length > 6) continue
+    if (/^\d+日?$/.test(w) || /^月\d+/.test(w) || /\d+月/.test(w)) continue
+    if (GENERIC_ANCHOR_STOP_WORDS.has(w)) continue
+    anchors.add(w)
+  }
+  return [...anchors]
+}
+
+function primaryAnchorForMaterial(text) {
+  const anchors = extractMaterialAnchors(text)
+  return anchors[0] || ''
+}
+
+function countRecentAnchorDeliveries(topicWarmthState, now = Date.now(), windowDays = ANCHOR_REPEAT_WINDOW_DAYS) {
+  const nowMs = Number.isFinite(Number(now)) ? Number(now) : Date.now()
+  const cutoff = nowMs - windowDays * DAY_MS
+  const norm = normalizeTopicWarmthState(topicWarmthState)
+  const byAnchor = new Map()
+  const byId = new Map()
+  for (const entry of norm.materialLedger) {
+    const dMs = toMs(entry.deliveredAt)
+    if (!Number.isFinite(dMs) || dMs < cutoff || dMs > nowMs + DAY_MS) continue
+    byId.set(entry.id, (byId.get(entry.id) || 0) + 1)
+    const anchors = extractMaterialAnchors(entry.text)
+    for (const a of anchors) {
+      byAnchor.set(a, (byAnchor.get(a) || 0) + 1)
+    }
+  }
+  return { byAnchor, byId }
+}
+
+function findSlotAnswerInHistory(slotObj, list = []) {
+  const ansRe = slotObj.answerRe || ANSWER_RESULT_RE
+  for (let i = 0; i < list.length; i += 1) {
+    const m = list[i]
+    if (m.role !== 'me' || !slotObj.re.test(m.text)) continue
+    let contactSeen = 0
+    for (let j = i + 1; j < list.length; j += 1) {
+      const after = list[j]
+      if (after.role !== 'contact') continue
+      if (Number.isFinite(m.tsMs) && Number.isFinite(after.tsMs) && (after.tsMs - m.tsMs > PENDING_EXPIRE_MS)) break
+      contactSeen += 1
+      if (contactSeen > 3) break
+      if (ansRe.test(after.text)) {
+        return after.text.slice(0, 60)
+      }
+    }
+  }
+  for (const m of list) {
+    if (m.role === 'contact' && slotObj.re.test(m.text) && ansRe.test(m.text)) {
+      return m.text.slice(0, 60)
+    }
+  }
+  return ''
+}
+
+/**
+ * 判断候选回复是否为问句且其答案已在历史对话中由对方回答过。
+ */
+function isQuestionAlreadyAnsweredInHistory(replyText, messages = []) {
+  const reply = stripAiTag(replyText)
+  if (!reply || !isQuestionMessage(reply)) return { answered: false, slot: '', matchedAnswer: '', matchedKeyword: '' }
+  const slot = detectEventSlot(reply)
+  const list = normalizeMessagesList(messages, '', {}, Date.now())
+  if (slot) {
+    const slotObj = EVENT_SLOT_PATTERNS.find((x) => x.slot === slot)
+    const matchedAnswer = findSlotAnswerInHistory(slotObj, list)
+    if (matchedAnswer) {
+      return { answered: true, slot, matchedAnswer, matchedKeyword: slotObj.keyword }
+    }
+  }
+  return { answered: false, slot: '', matchedAnswer: '', matchedKeyword: '' }
+}
+
+/**
+ * 锚点级复读守卫（纯函数）：
+ * 1) 回复命中 14 天内已递出 >=2 次的锚点词（不看 caught 值）→ 拦截；
+ * 2) 回复是问句且其答案已在历史对话中出现 → 拦截。
+ */
+function checkAnchorRepeatGuard(replyText, {
+  topicWarmthState = null,
+  messages = [],
+  now = Date.now(),
+  windowDays = ANCHOR_REPEAT_WINDOW_DAYS,
+  maxDeliveries = ANCHOR_REPEAT_MAX_DELIVERIES,
+} = {}) {
+  const reply = stripAiTag(replyText)
+  if (!reply) return { blocked: false, reason: '', hit: '', count: 0, matchedAnswer: '' }
+
+  const { byAnchor } = countRecentAnchorDeliveries(topicWarmthState, now, windowDays)
+  const sortedAnchors = [...byAnchor.entries()]
+    .filter(([anchor, count]) => count >= maxDeliveries && anchor && !GENERIC_ANCHOR_STOP_WORDS.has(anchor))
+    .sort((a, b) => b[1] - a[1] || b[0].length - a[0].length)
+  for (const [anchor, count] of sortedAnchors) {
+    if (reply.includes(anchor)) {
+      return { blocked: true, reason: 'anchor_repeat_guard', hit: anchor, count, matchedAnswer: '' }
+    }
+  }
+
+  const answered = isQuestionAlreadyAnsweredInHistory(reply, messages)
+  if (answered.answered) {
+    return {
+      blocked: true,
+      reason: 'answered_question_repeat_guard',
+      hit: answered.matchedKeyword || answered.slot,
+      count: 0,
+      matchedAnswer: answered.matchedAnswer,
+    }
+  }
+
+  return { blocked: false, reason: '', hit: '', count: 0, matchedAnswer: '' }
+}
+
+function pickShortClosingFallback(incoming = '') {
+  const s = stripAiTag(incoming)
+  if (/睡|晚安|困/.test(s)) return '嗯，早点睡呀'
+  if (/忙/.test(s)) return '行，先忙你的吧'
+  return '好嘞，先这样呀'
+}
+
 function isTraceableMaterial(item, contactMessages = []) {
   const text = String(item?.text || '').trim()
   if (!text) return false
@@ -632,6 +869,13 @@ function isTraceableMaterial(item, contactMessages = []) {
     return verifySourceQuoteLocal(text, contactMessages) || Boolean(item.directFromContactMedia)
   }
   const quote = String(item?.source_quote || '').replace(/\s+/g, ' ').trim()
+  // v1.3.5 事实质量闸：无 source_quote 的 learning.facts 一律禁用进入素材池
+  if (item.sourceType === 'learning_fact') {
+    if (!quote || [...quote].length < 2) return false
+    if (contactMessages.length > 0 && verifySourceQuoteLocal(quote, contactMessages)) return true
+    if (item.verified === true) return true
+    return false
+  }
   if (quote) {
     if (contactMessages.length > 0 && verifySourceQuoteLocal(quote, contactMessages)) return true
     if (item.verified === true && quote.length >= 2) return true
@@ -673,6 +917,9 @@ function cleanTopicMaterials({
       id: `${sourceType}:${normalizeFactForDedup(text).slice(0, 24)}`,
       text,
       source_quote: String(obj.source_quote || '').trim(),
+      category: String(obj.category || '').trim(),
+      eventType: String(obj.eventType || '').trim(),
+      resolved: Boolean(obj.resolved),
       verified: Boolean(obj.verified),
       at: obj.at || '',
       tsMs,
@@ -714,15 +961,41 @@ function cleanTopicMaterials({
     }
   }
 
+  // 预先收集结果类事实涉及的事件槽位（用于同槽位旧事件关闭）
+  const outcomeSlotsInCandidates = new Set()
+  for (const item of rawCandidates) {
+    const slot = detectEventSlot(item.text)
+    if (slot && isOutcomeFactText(item.text)) {
+      outcomeSlotsInCandidates.add(slot)
+    }
+  }
+  const resolvedMatSet = new Set(stateNorm.resolvedMaterials)
+  const resolvedSlotSet = new Set([...stateNorm.resolvedEventSlots, ...outcomeSlotsInCandidates])
+
   const rejected = []
   const passedFilter = []
   for (const item of rawCandidates) {
-    if (isNonChineseDominant(item.text) || REASONING_LEAK_RE.test(item.text)) {
-      rejected.push({ item, reason: 'english_reasoning_leak' })
+    const garbageCls = classifyGarbageFact(item.text)
+    if (garbageCls.garbage) {
+      rejected.push({ item, reason: garbageCls.reason === 'english_prompt_residual' ? 'english_reasoning_leak' : garbageCls.reason })
       continue
     }
     if (NEGATIVE_PSEUDO_FACT_RE.test(item.text) || NEGATIVE_PSEUDO_CLAUSE_RE.test(item.text) || FACT_NOISE_RE.test(item.text)) {
       rejected.push({ item, reason: 'negative_or_noise_pseudo_fact' })
+      continue
+    }
+    if (item.resolved) {
+      rejected.push({ item, reason: 'event_resolved_or_retired' })
+      continue
+    }
+    const itemNormKey = normalizeFactForDedup(item.text)
+    if (resolvedMatSet.has(item.id) || (itemNormKey && resolvedMatSet.has(itemNormKey))) {
+      rejected.push({ item, reason: 'event_resolved_or_retired' })
+      continue
+    }
+    const eventSlot = detectEventSlot(item.text)
+    if (eventSlot && resolvedSlotSet.has(eventSlot)) {
+      rejected.push({ item, reason: outcomeSlotsInCandidates.has(eventSlot) ? 'event_resolved_by_outcome' : 'event_resolved_or_retired' })
       continue
     }
     if (!isTraceableMaterial(item, contactMsgs)) {
@@ -801,20 +1074,34 @@ function cleanTopicMaterials({
     return (b.tsMs || 0) - (a.tsMs || 0)
   })
 
-  // 7 天素材冷却过滤（被递出后未接住，7 天内不得再用）
+  // v1.3.5 冷却规则：
+  // 1) 素材一经递出即冷却 14 天，不看 caught 值（true / false / null 均冷却）；
+  // 2) caught=true 的一次性事件型素材（history_event 或命中 EVENT_SLOT_PATTERNS）直接退役退出素材池。
   const cooldownCutoff = nowMs - MATERIAL_COOLDOWN_DAYS * DAY_MS
+  const { byId: deliveredById } = countRecentAnchorDeliveries(stateNorm, nowMs, MATERIAL_COOLDOWN_DAYS)
   const cooledDown = []
   const available = []
   for (const item of deduped) {
     const itemNorm = normalizeFactForDedup(item.text)
+    const retiredByCaughtEvent = isOneOffEventMaterial(item) && stateNorm.materialLedger.some((entry) => (
+      entry.caught === true && (entry.id === item.id || normalizeFactForDedup(entry.text) === itemNorm)
+    ))
+    if (retiredByCaughtEvent) {
+      rejected.push({ item, reason: 'event_retired_after_caught' })
+      continue
+    }
     const hitCooldown = stateNorm.materialLedger.some((entry) => {
-      if (entry.caught !== false) return false
       const dMs = toMs(entry.deliveredAt)
       if (!Number.isFinite(dMs) || dMs < cooldownCutoff) return false
       return entry.id === item.id || normalizeFactForDedup(entry.text) === itemNorm
     })
-    if (hitCooldown) cooledDown.push(item)
-    else available.push(item)
+    const enriched = {
+      ...item,
+      anchor: primaryAnchorForMaterial(item.text),
+      deliveredCount: deliveredById.get(item.id) || 0,
+    }
+    if (hitCooldown) cooledDown.push(enriched)
+    else available.push(enriched)
   }
 
   return {
@@ -827,31 +1114,167 @@ function cleanTopicMaterials({
 
 // ---- 台账更新与 Emoji 硬闸 ----
 
+/**
+ * 结算台账中所有 caught=null 的 pending 条目（不只最后一条）：
+ * - 超过 48 小时未结算的按 caught=false（settleReason='expired_48h'）处理；
+ * - 否则若有新来信（incoming 非空），按是否接住（非问候/贴纸/收尾且命中锚点词或 >=12 字）结算；
+ * - caught=true 的一次性事件型素材自动标记进 resolvedMaterials / resolvedEventSlots。
+ */
 function settlePendingMaterialOnIncoming(topicWarmthState, incoming = '', nowMs = Date.now()) {
   const norm = normalizeTopicWarmthState(topicWarmthState)
-  const idx = norm.materialLedger.length - 1
-  if (idx < 0) return { state: norm, settled: null }
-  const last = norm.materialLedger[idx]
-  if (last.caught !== null) return { state: norm, settled: null }
-
+  const resolvedNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now()
   const clean = stripAiTag(incoming)
-  const matWords = extractContentWords(last.text)
-  const caught = Boolean(
-    clean
-    && !isGreetingOrEmojiOnly(clean)
-    && !isClosingPhrase(clean)
-    && (matWords.some((w) => clean.includes(w)) || [...clean].length >= 12),
-  )
-  const updatedEntry = {
-    ...last,
-    caught,
-    settledAt: new Date(nowMs).toISOString(),
-  }
+  const hasIncoming = Boolean(clean)
+  const incomingIsNonCatchable = !hasIncoming || isGreetingOrEmojiOnly(clean) || isClosingPhrase(clean)
   const nextLedger = [...norm.materialLedger]
-  nextLedger[idx] = updatedEntry
+  const resolvedMatSet = new Set(norm.resolvedMaterials)
+  const resolvedSlotSet = new Set(norm.resolvedEventSlots)
+  const settledAll = []
+  let settledLast = null
+
+  for (let i = 0; i < nextLedger.length; i += 1) {
+    const entry = nextLedger[i]
+    if (entry.caught !== null) continue
+    const deliveredMs = toMs(entry.deliveredAt)
+    const isExpired = Number.isFinite(deliveredMs) && (resolvedNow - deliveredMs >= PENDING_EXPIRE_MS)
+    if (!isExpired && !hasIncoming) continue
+
+    let caught = false
+    let settleReason = 'expired_48h'
+    if (!isExpired) {
+      const matWords = extractContentWords(entry.text)
+      caught = Boolean(
+        !incomingIsNonCatchable
+        && (matWords.some((w) => clean.includes(w)) || [...clean].length >= 12),
+      )
+      settleReason = caught ? 'incoming_caught' : 'incoming_not_caught'
+    }
+    const updatedEntry = {
+      ...entry,
+      caught,
+      settledAt: new Date(resolvedNow).toISOString(),
+      settleReason,
+    }
+    nextLedger[i] = updatedEntry
+    settledAll.push(updatedEntry)
+    settledLast = updatedEntry
+
+    if (caught && isOneOffEventMaterial(updatedEntry)) {
+      resolvedMatSet.add(updatedEntry.id)
+      const slot = detectEventSlot(updatedEntry.text)
+      if (slot) resolvedSlotSet.add(slot)
+    }
+  }
+
+  if (settledAll.length === 0) {
+    return { state: norm, settled: null, settledAll: [] }
+  }
   return {
-    state: { ...norm, materialLedger: nextLedger },
-    settled: updatedEntry,
+    state: {
+      ...norm,
+      materialLedger: nextLedger,
+      resolvedMaterials: [...resolvedMatSet].slice(-80),
+      resolvedEventSlots: [...resolvedSlotSet].slice(-40),
+    },
+    settled: settledLast,
+    settledAll,
+  }
+}
+
+/**
+ * 存量迁移（纯函数、完全幂等）：
+ * 1) 超过 48 小时的 caught=null 台账条目按 caught=false 结算；
+ * 2) 已被对方回答过的一次性事件关闭（台账 caught=true 或之后有实质回复 / 同槽位已有结果类事实 / 历史消息已出现明确答案）；
+ * 3) 重复运行不产生任何副作用。
+ */
+function migrateTopicWarmthState(topicWarmthState, {
+  facts = [],
+  memory = null,
+  messages = [],
+  now = Date.now(),
+} = {}) {
+  const nowMs = Number.isFinite(Number(now)) ? Number(now) : Date.now()
+  const base = normalizeTopicWarmthState(topicWarmthState)
+  const beforeJson = JSON.stringify(base)
+
+  const expiredRes = settlePendingMaterialOnIncoming(base, '', nowMs)
+  const nextState = expiredRes.state
+  const expiredSettledCount = expiredRes.settledAll.length
+
+  const resolvedMatSet = new Set(nextState.resolvedMaterials)
+  const resolvedSlotSet = new Set(nextState.resolvedEventSlots)
+  const newlyResolvedMaterials = []
+  const newlyResolvedSlots = []
+
+  const markMat = (id) => {
+    const key = String(id || '').trim()
+    if (!key || resolvedMatSet.has(key)) return
+    resolvedMatSet.add(key)
+    newlyResolvedMaterials.push(key)
+  }
+  const markSlot = (slot) => {
+    const key = String(slot || '').trim()
+    if (!key || resolvedSlotSet.has(key)) return
+    resolvedSlotSet.add(key)
+    newlyResolvedSlots.push(key)
+  }
+
+  // 规则 A：台账里已有 caught=true 的一次性事件素材（且有实质回复或已结算）
+  const normMsgs = normalizeMessagesList(messages, '', {}, nowMs)
+  for (const entry of nextState.materialLedger) {
+    if (entry.caught !== true) continue
+    if (!isOneOffEventMaterial(entry)) continue
+    const deliveredMs = toMs(entry.deliveredAt)
+    const hasSubstantiveAfter = normMsgs.length === 0
+      || !Number.isFinite(deliveredMs)
+      || normMsgs.some((m) => (
+        m.role === 'contact'
+        && Number.isFinite(m.tsMs)
+        && m.tsMs >= deliveredMs
+        && !isGreetingOrEmojiOnly(m.text)
+        && !isClosingPhrase(m.text)
+      ))
+    if (hasSubstantiveAfter) {
+      markMat(entry.id)
+      const slot = detectEventSlot(entry.text)
+      if (slot) markSlot(slot)
+    }
+  }
+
+  // 规则 B：已有同槽位结果类事实
+  const allFactTexts = [
+    ...(Array.isArray(facts) ? facts : []),
+    ...(Array.isArray(memory?.facts) ? memory.facts : []),
+    ...(Array.isArray(memory?.mentionedEvents) ? memory.mentionedEvents : []),
+    ...(Array.isArray(memory?.unfinishedTopics) ? memory.unfinishedTopics : []),
+  ].map((f) => (typeof f === 'string' ? f : String(f?.text || ''))).filter(Boolean)
+  for (const ft of allFactTexts) {
+    const slot = detectEventSlot(ft)
+    if (slot && isOutcomeFactText(ft)) {
+      markSlot(slot)
+    }
+  }
+
+  // 规则 C：历史对话中我方问过该槽位，对方随后（3 条/48h 内）已给出该槽位的明确答案
+  for (const item of EVENT_SLOT_PATTERNS) {
+    if (resolvedSlotSet.has(item.slot)) continue
+    if (findSlotAnswerInHistory(item, normMsgs)) {
+      markSlot(item.slot)
+    }
+  }
+
+  const finalState = {
+    ...nextState,
+    resolvedMaterials: [...resolvedMatSet].slice(-80),
+    resolvedEventSlots: [...resolvedSlotSet].slice(-40),
+  }
+  const changed = JSON.stringify(finalState) !== beforeJson
+  return {
+    state: finalState,
+    changed,
+    newlyResolvedMaterials,
+    newlyResolvedSlots,
+    expiredSettledCount,
   }
 }
 
@@ -864,10 +1287,12 @@ function recordDeliveredMaterial(topicWarmthState, material, { channel = 'reply'
     id: String(material?.id || `mat:${normalizeFactForDedup(material?.text || '').slice(0, 24)}`),
     text: String(material?.text || '').slice(0, 120),
     sourceType: String(material?.sourceType || ''),
+    category: String(material?.category || ''),
     channel,
     deliveredAt: new Date(nowMs).toISOString(),
     caught: null,
     settledAt: '',
+    settleReason: '',
   }
   return {
     ...norm,
@@ -970,8 +1395,9 @@ ${isSeriousOrDispute ? '- 当前存在严肃或质疑倾向：严禁只回表情
 function buildPilotTopicGuidance({ warmthResult, selectedMaterial = null, canSwitchTopic = false, isSpark = false } = {}) {
   if (!warmthResult) return ''
   const verdict = warmthResult.verdict
+  const needsSwitch = (verdict === 'cold' || warmthResult.unreceivedPrevious) && verdict !== 'hot'
   const lines = ['<pilot_topic_warmth>']
-  if ((verdict === 'cold' || warmthResult.unreceivedPrevious) && canSwitchTopic && selectedMaterial) {
+  if (needsSwitch && canSwitchTopic && selectedMaterial) {
     lines.push(`【话题冷暖判定：${verdict === 'cold' ? '冷' : '上条未接住'} → 自然换话题】`)
     if (warmthResult.disputeOrQuestioning) {
       lines.push('- 死话题属于争执/质疑类：先用极短 1 句自然带过（绝不自证、绝不争辩），再立刻用下方真实素材自然切入新话题。')
@@ -983,7 +1409,10 @@ function buildPilotTopicGuidance({ warmthResult, selectedMaterial = null, canSwi
     if (isSpark) {
       lines.push('- 续火花任务：第一句 <= 30 字且必须包含该新话题素材中的具体锚点词，全篇最多 1 个问句放在末尾。')
     }
-  } else if (verdict === 'cold' || warmthResult.unreceivedPrevious) {
+  } else if (needsSwitch && canSwitchTopic && !selectedMaterial) {
+    lines.push('【话题冷暖判定：冷（无可用新素材 → 简短收住）】')
+    lines.push('- 当前没有可用且未冷却的新话题素材；绝对不要换话题、不要重提旧话题、不要编造新话题，用 1 句简短平实的话收住即可，不追问。')
+  } else if (needsSwitch) {
     lines.push('【话题冷暖判定：冷（今日换话题次数已达上限）】')
     lines.push('- 今天已换过一次话题，不再强行开新话题；用 1 句简短平实的话收住即可，不追问、不长篇展开。')
   } else if (verdict === 'warm') {
@@ -1003,8 +1432,24 @@ module.exports = {
   DEFAULT_PILOT_CONTACTS,
   PILOT_START_DATE,
   MATERIAL_COOLDOWN_DAYS,
+  PENDING_EXPIRE_MS,
+  ANCHOR_REPEAT_WINDOW_DAYS,
+  ANCHOR_REPEAT_MAX_DELIVERIES,
   MAX_DAILY_TOPIC_SWITCH,
   MAX_WEEKLY_PURE_EMOJI,
+  EVENT_SLOT_PATTERNS,
+  detectEventSlot,
+  isOutcomeFactText,
+  isOneOffEventMaterial,
+  classifyGarbageFact,
+  isGarbageFactText,
+  cleanLegacyFactItems,
+  extractMaterialAnchors,
+  primaryAnchorForMaterial,
+  countRecentAnchorDeliveries,
+  isQuestionAlreadyAnsweredInHistory,
+  checkAnchorRepeatGuard,
+  pickShortClosingFallback,
   isNonChineseDominant,
   isPureEmojiReply,
   isGreetingOrEmojiOnly,
@@ -1017,6 +1462,7 @@ module.exports = {
   evaluateTopicWarmth,
   cleanTopicMaterials,
   settlePendingMaterialOnIncoming,
+  migrateTopicWarmthState,
   recordDeliveredMaterial,
   evaluatePureEmojiGate,
   recordPureEmojiUsage,

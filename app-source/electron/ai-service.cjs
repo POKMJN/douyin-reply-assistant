@@ -42,6 +42,12 @@ const {
   evaluateTopicWarmth,
   cleanTopicMaterials,
   settlePendingMaterialOnIncoming,
+  migrateTopicWarmthState,
+  classifyGarbageFact,
+  detectEventSlot,
+  isOutcomeFactText,
+  checkAnchorRepeatGuard,
+  pickShortClosingFallback,
   recordDeliveredMaterial,
   evaluatePureEmojiGate,
   recordPureEmojiUsage,
@@ -1914,6 +1920,11 @@ const FACT_NEWS_STRUCT_RE = /(?:^(?:[\u4e00-\u9fa5]{2,8}(?:市|省|县|区|高�
 function classifyFactPollution(rawText) {
   const text = String(rawText || '').replace(/\s+/g, ' ').trim()
   if (!text) return { polluted: true, category: 'empty', reason: 'empty' }
+  const garbageCls = classifyGarbageFact(text)
+  if (garbageCls.garbage) {
+    const category = garbageCls.reason === 'english_prompt_residual' ? 'english_reasoning_leak' : 'meta_fragment'
+    return { polluted: true, category, reason: garbageCls.reason }
+  }
   if (FACT_ENGLISH_LEAK_RE.test(text) || FACT_ENGLISH_MULTI_WORD_RE.test(text) || isNonChineseDominant(text)) {
     return { polluted: true, category: 'english_reasoning_leak', reason: 'english_reasoning_leak' }
   }
@@ -1936,6 +1947,61 @@ function classifyFactPollution(rawText) {
     return { polluted: true, category: 'news_headline_fragment', reason: 'news_headline_fragment' }
   }
   return { polluted: false, category: '', reason: '' }
+}
+
+function pickTopicWarmthState(contactMemory, contact) {
+  const m = contactMemory?.topicWarmth
+  const c = contact?.topicWarmth
+  const hasContent = (tw) => Boolean(
+    tw && typeof tw === 'object' && (
+      (Array.isArray(tw.materialLedger) && tw.materialLedger.length > 0)
+      || (Array.isArray(tw.resolvedMaterials) && tw.resolvedMaterials.length > 0)
+      || (Array.isArray(tw.resolvedEventSlots) && tw.resolvedEventSlots.length > 0)
+      || Number(tw.dailySwitchCount || 0) > 0
+    ),
+  )
+  if (hasContent(m)) return m
+  if (hasContent(c)) return c
+  return m || c || {}
+}
+
+function collectMemoryBlockItemIds(memory, now = Date.now(), anchorLimit = 2) {
+  if (!memory || typeof memory !== 'object') return []
+  const isExpired = (item) => {
+    if (!item || typeof item !== 'object') return false
+    if (item.expires_at) {
+      const exp = Date.parse(item.expires_at)
+      if (Number.isFinite(exp)) return now >= exp
+    }
+    return false
+  }
+  const makeId = (prefix, item) => {
+    if (item && typeof item === 'object' && item.id) return String(item.id)
+    const raw = typeof item === 'string' ? item : String(item?.text || '')
+    const norm = raw.replace(/\s+/g, '').slice(0, 24)
+    return norm ? `${prefix}:${norm}` : ''
+  }
+  const seen = new Set()
+  const out = []
+  const push = (prefix, list, limit = 5) => {
+    const arr = Array.isArray(list) ? list.filter((it) => it && !isExpired(it)) : []
+    for (const item of arr.slice(-limit)) {
+      const id = makeId(prefix, item)
+      if (id && !seen.has(id)) {
+        seen.add(id)
+        out.push(id)
+      }
+    }
+  }
+  const anchors = Array.isArray(memory.tierSignals?.relationAnchors) ? memory.tierSignals.relationAnchors : []
+  if (anchorLimit > 0) push('anchor', anchors, Math.max(0, Number(anchorLimit) || 0))
+  const facts = Array.isArray(memory.facts) ? memory.facts.filter((f) => f && !isExpired(f)) : []
+  push('fact', facts.filter((f) => f.category === 'identity' || f.category === 'taboo'), 5)
+  push('event', memory.mentionedEvents, 5)
+  push('pref', memory.preferences, 5)
+  push('fact', facts.filter((f) => f.category !== 'identity' && f.category !== 'taboo'), 5)
+  push('topic', memory.unfinishedTopics, 3)
+  return out
 }
 
 function isPollutedFactText(rawText) {
@@ -4150,6 +4216,7 @@ class AiService {
     }
 
     let memoryBlock = ''
+    let memoryBlockItemIds = []
     if (memoryEnabled && contact?.name && contactMemory) {
       try {
         const scaledMaxChars = Math.max(120, Math.round(MEMORY_LIMITS.promptBlockMaxChars * modeConfig.contextScale))
@@ -4158,7 +4225,13 @@ class AiService {
           maxChars: scaledMaxChars,
           anchorLimit: modeConfig.anchorLimit,
         })
-      } catch { memoryBlock = '' }
+        if (memoryBlock) {
+          memoryBlockItemIds = collectMemoryBlockItemIds(contactMemory, nowMs, modeConfig.anchorLimit)
+        }
+      } catch {
+        memoryBlock = ''
+        memoryBlockItemIds = []
+      }
     }
 
     const moodIncomingBlock = !publicComment
@@ -4199,8 +4272,14 @@ class AiService {
           allMsgsForPilot.push({ role: 'contact', text: incoming, at: incomingMeta?.sentAt || new Date(nowMs).toISOString(), isMediaCard: hasMediaContext, videoPageTitle: media.videoPageTitle || '' })
         }
       }
-      const baseWarmthState = normalizeTopicWarmthState(contactMemory?.topicWarmth || safeContact?.topicWarmth || {})
-      const { state: settledWarmthState } = settlePendingMaterialOnIncoming(baseWarmthState, incoming, nowMs)
+      const baseWarmthState = normalizeTopicWarmthState(pickTopicWarmthState(contactMemory, safeContact))
+      const migratedWarmth = migrateTopicWarmthState(baseWarmthState, {
+        facts: safeContact?.learning?.facts || [],
+        memory: contactMemory,
+        messages: allMsgsForPilot,
+        now: nowMs,
+      })
+      const { state: settledWarmthState } = settlePendingMaterialOnIncoming(migratedWarmth.state, incoming, nowMs)
       const warmthResult = evaluateTopicWarmth({
         contact: safeContact,
         incoming,
@@ -4233,6 +4312,7 @@ class AiService {
       })
       const shouldSwitchTopic = Boolean(
         (warmthResult.verdict === 'cold' || warmthResult.unreceivedPrevious)
+        && warmthResult.verdict !== 'hot'
         && warmthResult.canSwitchTopicToday
         && cleanedMaterials.available.length > 0,
       )
@@ -4401,6 +4481,7 @@ class AiService {
     let text2 = ''
     let rewritten = false
     let guardRegenerated = false
+    let guardFallbackUsed = false
     let firstGuardRejection = null
 
     for (let guardAttempt = 0; guardAttempt < 2; guardAttempt += 1) {
@@ -4408,12 +4489,15 @@ class AiService {
       out = undefined
       lastError = undefined
       winningPiggy = null
+      const isAnchorGuardReason = firstGuardRejection && (firstGuardRejection.reason === 'anchor_repeat_guard' || firstGuardRejection.reason === 'answered_question_repeat_guard')
       const correctionSuffix = firstGuardRejection
         ? [
             { role: 'assistant', content: firstGuardRejection.text },
             {
               role: 'user',
-              content: `【护栏纠偏再生（仅此1次机会）】上一句被拦截：原因=${firstGuardRejection.reason}${firstGuardRejection.hit ? `，命中禁用词/片段=「${firstGuardRejection.hit}」` : ''}。请彻底换角度重写一条6到18字自然口语短句：严禁复述任何标题、话题标签或作者名；严禁声称自己刷到过/看过或作出“先收着/晚点看/明天看”等假承诺；禁用套话黑名单（看乐了/看愣了/我也刷到了/笑死/绝了/这谁顶得住/先收着/明天看）；禁止复用近期回复开头前4字；若涉及时间线重问已答问题，严禁再追问已答问题。只输出正文：`,
+              content: isAnchorGuardReason
+                ? `【护栏纠偏再生（仅此1次机会）】上一句被拦截：原因=${firstGuardRejection.reason}${firstGuardRejection.hit ? `，命中已重复/已回答的话题锚点=「${firstGuardRejection.hit}」` : ''}。绝对禁止再提该锚点词，绝对禁止再追问历史对话中已经回答过的问题！请改用6到14字自然口语短句简短接话或收住（不追问、不开新话题、不复述旧事件）。只输出正文：`
+                : `【护栏纠偏再生（仅此1次机会）】上一句被拦截：原因=${firstGuardRejection.reason}${firstGuardRejection.hit ? `，命中禁用词/片段=「${firstGuardRejection.hit}」` : ''}。请彻底换角度重写一条6到18字自然口语短句：严禁复述任何标题、话题标签或作者名；严禁声称自己刷到过/看过或作出“先收着/晚点看/明天看”等假承诺；禁用套话黑名单（看乐了/看愣了/我也刷到了/笑死/绝了/这谁顶得住/先收着/明天看）；禁止复用近期回复开头前4字；若涉及时间线重问已答问题，严禁再追问已答问题。只输出正文：`,
             },
           ]
         : []
@@ -4785,6 +4869,24 @@ class AiService {
         }
       }
 
+      if (!guardBlock && !publicComment && !skipTextChecksForPilotPureEmoji) {
+        const anchorGuardState = pilotCtx ? pilotCtx.settledWarmthState : pickTopicWarmthState(contactMemory, safeContact)
+        const anchorGuardMsgs = pilotCtx ? pilotCtx.allMessages : (Array.isArray(safeContact?.learning?.messages) ? safeContact.learning.messages : [])
+        const anchorRes = checkAnchorRepeatGuard(text, {
+          topicWarmthState: anchorGuardState,
+          messages: anchorGuardMsgs,
+          now: nowMs,
+        })
+        if (anchorRes.blocked) {
+          guardBlock = {
+            reason: anchorRes.reason,
+            hit: anchorRes.hit || '',
+            matchedAnswer: anchorRes.matchedAnswer || '',
+            count: anchorRes.count || 0,
+          }
+        }
+      }
+
       if (guardBlock) {
         if (guardAttempt === 0) {
           firstGuardRejection = { text, reason: guardBlock.reason, hit: guardBlock.hit || '', actions: guardBlock.actions }
@@ -4795,6 +4897,29 @@ class AiService {
             detail: { name: contact?.name || '', reason: guardBlock.reason, hit: guardBlock.hit || '', rejectedText: text, model: provider.model },
           })
           continue
+        }
+        // v1.3.5：锚点复读/已答问句护栏重生成仍命中时，走简短收住兜底，不硬发复读句
+        if (guardBlock.reason === 'anchor_repeat_guard' || guardBlock.reason === 'answered_question_repeat_guard') {
+          const fallbackText = pickShortClosingFallback(incoming)
+          guardFallbackUsed = true
+          this.storage.addLog?.({
+            type: 'anchor_guard_fallback',
+            message: `${contact?.name || '联系人'} 锚点复读守卫再生 1 次仍命中（${guardBlock.reason}:${guardBlock.hit || ''}），改用简短收住兜底`,
+            detail: {
+              name: contact?.name || '',
+              firstRejectedText: firstGuardRejection?.text || '',
+              firstReason: firstGuardRejection?.reason || '',
+              firstHit: firstGuardRejection?.hit || '',
+              secondRejectedText: text,
+              secondReason: guardBlock.reason,
+              secondHit: guardBlock.hit || '',
+              fallbackText,
+              model: provider.model,
+            },
+          })
+          text = fallbackText
+          text2 = ''
+          break
         }
         if (guardBlock.reason === 'timeline_guard_discarded') {
           this.storage.addLog?.({
@@ -4847,7 +4972,7 @@ class AiService {
       const isGreeting = isGreetingOrSimpleAck(incoming)
       const twoChanceRaw = Number(this.storage.get().settings?.twoMessageChance)
       const baseChance = Number.isFinite(twoChanceRaw) ? Math.min(1, Math.max(0, twoChanceRaw)) : 0.35
-      const pilotSuppressTwo = Boolean(pilotCtx && (skipTextChecksForPilotPureEmoji || pilotCtx.warmthResult?.unreceivedPrevious || pilotCtx.shouldSwitchTopic))
+      const pilotSuppressTwo = Boolean(pilotCtx && (skipTextChecksForPilotPureEmoji || pilotCtx.warmthResult?.unreceivedPrevious || pilotCtx.shouldSwitchTopic || (pilotCtx.cleanedMaterials?.available?.length === 0 && pilotCtx.warmthResult?.verdict === 'cold')))
       const twoChance = (isGreeting || isMetadataOnlyMedia || baseChance <= 0 || !modeConfig.twoMessageEnabled || contactWithTone._disableJoke || hardSignals.hit || pilotSuppressTwo)
         ? 0
         : (hasMediaContext ? Math.max(baseChance, 0.65) : baseChance)
@@ -5024,6 +5149,15 @@ class AiService {
         commentGrade: commentGradeInfo.grade,
         mediaSignal,
         guardRegenerated,
+        guardFallbackUsed,
+        selectedMaterial: pilotCtx?.selectedMaterial
+          ? {
+              id: pilotCtx.selectedMaterial.id,
+              anchor: pilotCtx.selectedMaterial.anchor || '',
+              deliveredCount: Number(pilotCtx.selectedMaterial.deliveredCount || 0),
+            }
+          : null,
+        memoryBlockItemIds,
         mediaAnalysis: mediaAnalysis.text || '',
         model: provider.model,
         provider: provider.name,
@@ -5071,6 +5205,15 @@ class AiService {
         hasEmoji: pilotHasEmoji,
         isPureEmoji: pilotIsPureEmoji,
         topicWarmth: pilotCtx.warmthResult,
+        selectedMaterial: pilotCtx.selectedMaterial
+          ? {
+              id: pilotCtx.selectedMaterial.id,
+              anchor: pilotCtx.selectedMaterial.anchor || '',
+              deliveredCount: Number(pilotCtx.selectedMaterial.deliveredCount || 0),
+            }
+          : null,
+        memoryBlockItemIds,
+        guardFallbackUsed,
       } : {}),
       trace,
       elapsedMs: Date.now() - started,
@@ -5351,12 +5494,26 @@ class AiService {
       .split(/(?:\n+|\s*[-•·]\s+|[；;])/)
       .map((line) => line.replace(/^[-•·]\s*/, '').trim())
       .filter((line) => line && !/^(?:无|暂无|没有)$/.test(line))
-      .filter((line) => line.length >= 4 && line.length <= 60)
+      .filter((line) => line.length >= 4 && line.length <= 48)
       .filter((line) => !isPollutedFactText(line))
     const dedupedMerged = cleanContactFacts([...new Set([...existingTexts, ...mined])], { dedupe: true })
     const facts = dedupedMerged.facts.map(factText).filter(Boolean).slice(-30).map((text) => ({ at: new Date().toISOString(), text }))
     if (!isPublicComment && !isPublicCommentContext({ name }) && this.storage.get().settings?.longTermMemory !== false) {
       try { this.memory.syncMinedFacts({ name }, facts) } catch { /* ignore */ }
+      // v1.3.5：挖掘到结果类事实时，立即关闭同槽位旧事件并退出素材池
+      const hasOutcomeFact = facts.some((f) => detectEventSlot(f.text) && isOutcomeFactText(f.text))
+      if (hasOutcomeFact) {
+        try {
+          const contactMemNow = this.memory.read({ name }, { now: Date.now() })
+          const storedContact = (this.storage.get().contacts || []).find((c) => c && c.name === name) || null
+          const baseTw = normalizeTopicWarmthState(pickTopicWarmthState(contactMemNow, storedContact))
+          const migratedTw = migrateTopicWarmthState(baseTw, { facts, memory: contactMemNow, messages: recent, now: Date.now() })
+          if (migratedTw.changed) {
+            this.memory.recordTopicWarmthState({ name }, migratedTw.state, Date.now())
+            this.syncPilotTopicWarmthToContact(name, migratedTw.state)
+          }
+        } catch { /* ignore */ }
+      }
     }
     if (facts.length !== existingTexts.length) {
       this.storage.addLog?.({ type: 'ai_facts_mined', message: `已更新 ${name} 的长期记忆`, detail: { name, count: facts.length } })
@@ -5851,7 +6008,13 @@ ${topicsText}
     if (isPilot) {
       const rawMsgsForPilot = rawSparkMsgs
       const nonMediaMsgsForPilot = stripMediaRoundMessages(rawMsgsForPilot).messages
-      const baseWarmthState = normalizeTopicWarmthState(contactMem?.topicWarmth || contact?.topicWarmth || {})
+      const baseWarmthStateRaw = normalizeTopicWarmthState(pickTopicWarmthState(contactMem, contact))
+      const baseWarmthState = migrateTopicWarmthState(baseWarmthStateRaw, {
+        facts: contact?.learning?.facts || [],
+        memory: contactMem,
+        messages: rawMsgsForPilot,
+        now: nowMs,
+      }).state
       const warmthResult = evaluateTopicWarmth({
         contact,
         messages: rawMsgsForPilot,
@@ -5885,6 +6048,7 @@ ${topicsText}
       }
       const shouldSwitchTopic = Boolean(
         (warmthResult.verdict === 'cold' || warmthResult.unreceivedPrevious)
+        && warmthResult.verdict !== 'hot'
         && warmthResult.canSwitchTopicToday
         && cleanedMaterials.available.length > 0,
       )

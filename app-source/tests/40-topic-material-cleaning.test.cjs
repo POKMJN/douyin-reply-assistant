@@ -54,7 +54,7 @@ test('1. 素材清洗四项（近义去重 / 英文泄漏剔除 / 否定伪事�
   assert.ok(result.rejected.some((r) => r.reason === 'contradiction_superseded'))
 })
 
-test('2. <memory_delta> 逐字溯源校验拦截无出处事实，优先级 ①新事实 > ②长期背景 > ③作品卡标题，且尊重 7 天冷却', () => {
+test('2. <memory_delta> 逐字溯源校验拦截无出处事实，优先级 ①新事实 > ②长期背景 > ③作品卡标题，且尊重 14 天冷却', () => {
   const now = new Date('2026-12-08T15:00:00+08:00').getTime()
   const messages = [
     { role: 'contact', text: '昨天刚把银川那边的房租交了，顺便买了个新烤盘', at: '2026-12-07T12:00:00+08:00' },
@@ -91,7 +91,7 @@ test('2. <memory_delta> 逐字溯源校验拦截无出处事实，优先级 ①�
   assert.ok(texts.includes('喜欢看短剧') && texts.includes('关系：大学同学') && texts.includes('住在银川'), '优先级 ② 长期兴趣与背景应保留')
   assert.ok(texts.includes('冬日热红酒家庭做法'), '优先级 ③ 本次会话她发过的作品卡标题应保留')
 
-  // 7 天冷却生效，第 8 天恢复
+  // 14 天冷却生效，第 15 天恢复
   const cooledItem = res.available[0]
   const duringCooldown = cleanTopicMaterials({
     contact: {
@@ -103,12 +103,12 @@ test('2. <memory_delta> 逐字溯源校验拦截无出处事实，优先级 ①�
     messages,
     topicWarmthState: {
       materialLedger: [
-        { id: cooledItem.id, text: cooledItem.text, deliveredAt: new Date(now - 3 * DAY_MS).toISOString(), caught: false },
+        { id: cooledItem.id, text: cooledItem.text, deliveredAt: new Date(now - 10 * DAY_MS).toISOString(), caught: false },
       ],
     },
     now,
   })
-  assert.ok(!duringCooldown.available.some((m) => m.text === cooledItem.text), '未接住素材 7 天内不可再用')
+  assert.ok(!duringCooldown.available.some((m) => m.text === cooledItem.text), '已递出素材 14 天内不可再用')
   assert.ok(duringCooldown.cooledDown.some((m) => m.text === cooledItem.text))
 
   const afterCooldown = cleanTopicMaterials({
@@ -121,10 +121,10 @@ test('2. <memory_delta> 逐字溯源校验拦截无出处事实，优先级 ①�
     messages,
     topicWarmthState: {
       materialLedger: [
-        { id: cooledItem.id, text: cooledItem.text, deliveredAt: new Date(now - 8 * DAY_MS).toISOString(), caught: false },
+        { id: cooledItem.id, text: cooledItem.text, deliveredAt: new Date(now - 15 * DAY_MS).toISOString(), caught: false },
       ],
     },
     now,
   })
-  assert.ok(afterCooldown.available.some((m) => m.text === cooledItem.text), '超过 7 天后素材重新可用')
+  assert.ok(afterCooldown.available.some((m) => m.text === cooledItem.text), '超过 14 天后素材重新可用')
 })
