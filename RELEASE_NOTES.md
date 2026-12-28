@@ -1,4 +1,28 @@
-﻿## 抖音回复助手 v1.3.5（话题暖度素材冷却：递出即冷却、事件退役、锚点复读守卫）
+﻿## 抖音回复助手 v1.3.6（智谱兜底守卫：退役话题续火花拦截、思考标签清洗）
+
+> 本版已于 2026-12-28 部署到桌面版生产（app.asar SHA256：FF67F16D…9605），接替 v1.3.5+智谱热补丁（D5A6311A…FA82，回滚点 app.asar.bak-zhipu-guard-20261228）。起因是智谱临时兜底首日两个质量缺陷：续火花重提已退役的「体检」话题、自动回复尾巴带 `</think>` 思考标签残留。
+
+### 根因（证据链，非猜测）
+- 退役话题被续火花重提：测试联系人A 12-28 08:02 续火花「体检结果出来了吗？」。v1.3.5 已把「月4日去体检了」退役（resolvedMaterials/resolvedEventSlots 均有记录、对方 12-17 已答结果正常），但续火花取材池（verifiedFacts/unfinishedTopics/对话片段三池）未排除退役素材，续火花路径未装退役/锚点复读守卫，既有锚点守卫本身也不查 resolved，sparkAnchorLedger 写入未过退役校验且接受无 id 锚点（anchorIds:[]）。
+- 思考标签泄漏：测试联系人D 12-28 07:47 自动回复「这装扮滑板也太离谱了吧。</think>」（glm-4.6v-flash）。关思考注入经核查覆盖全部 /chat/completions 路径（含第二账号、续火花、媒体分析，均走同一 post()），但模型端仍偶发吐出孤立 `</think>`；旧清洗只匹配成对 `<think>...</think>`，孤立闭标签、未闭合、带属性/大小写及 reasoning/thought 变体全部漏网，下游格式/语言守卫也未覆盖。
+
+### 修复
+- **退役+锚点统一守卫**：续火花与自动回复（及播报/伴聊/主动草稿、第二账号）共用同一套守卫；已退役事件锚点词出现在任何生成文本直接拒绝、共用单次再生预算（≤1 次不叠加），仍命中走简短收住/普通问候兜底；续火花锚点池全池排除 resolvedMaterials/resolvedEventSlots，无 id 锚点文本同样过退役检查，被拒锚点不写入 sparkAnchorLedger；新增可审计日志（spark_retired_anchor_filtered / spark_anchor_ledger_rejected 等）。
+- **输出清洗守卫**：think/thinking/thought/reasoning 等思考标签残留（成对、孤立开闭、带属性、大小写、截断变体）全路径剥离/拦截，剥离后为空走再生/兜底，绝不带标签发出；正常尖括号文本（a < b、温度<37度、<3 等）不误伤。关思考注入保留（两 glm 模型 thinking disabled + max_tokens 下限 1000），excludeGlm 挖掘隔离保留，providers.json 路由与密钥未动（智谱仍前置兜底）。
+
+### 验收数据
+- 全套件 309 项：307 过／2 失败（两条均为改动前基线既有失败、未修改树实跑复现：tests/04:256 与 tests/14:74，后者与智谱热补丁路由有关、单独排期；零新增失败，协调员独立复跑一致）；新增 tests/51 共 5 组全过。全离线 mock，花费 $0。
+- 生产数据副本回归：样本「体检结果出来了吗？」被 retired_event_guard 拦截、再生仍命中走问候兜底、台账零新增；样本「这装扮滑板也太离谱了吧。</think>」主号与第二账号副本均剥净且 thinkTagStripped=true。VERIFY_V136_ALL_PASS。
+- 部署：快照→停机→回滚包（v1.3.5+热补丁 asar）→整目录备份→换包→--hidden 拉起，app_boot 2026-12-28 09:58 确认 v1.3.6，providers.json/accounts.json 部署前后哈希一致。
+- Windows 安装包：`DouyinReplyAssistant-Setup-v1.3.6.exe`（193,201,323 字节，约 184.3 MiB；SHA256 `5FE500266F617AA15CF6541F89B12EF8D572AB1ED7B4F229F1FD285A04689289`）。Inno Setup 6 中文向导、当前用户安装，payload 含 Electron 运行时、v1.3.6 app.asar 与完整 app.asar.unpacked/vendor（47 文件）。已在独立目录静默安装验证：安装/卸载退出码 0、安装后 asar 哈希与生产一致、卸载后目录清除、生产未动。安装包未做代码签名，Windows SmartScreen 可能提示未知发布者。应用数据保存在 `%APPDATA%\douyin-reply-assistant`，卸载不会删除该目录。
+- 已知待办：glm-4.6v-flash 线上是否完全遵从关思考注入未实测（全离线验收），靠清洗守卫兜底；tests/14:74 基线失败单独排期；非槽位型退役素材关键词粒度靠线上日志观察误拦。
+
+### 说明
+- 仓库含应用源码（`app-source/`，含 Inno Setup 脚本 `setup.iss` 与构建脚本 `tools/build-installer.ps1`）；Electron 运行时、vendor、图标等二进制资产不进源码仓库，但已完整打入本版 Release 的 Windows 安装包。模型配置（含密钥）只保存在本机，从不入库；账号与聊天数据不入库。
+- 3 个 mp4 测试夹具为二进制文件，本推送通道只传文本，未入库——仓库检出后 tests/26 需补这 3 个夹具才能跑（与此前各版相同）。
+
+
+## 抖音回复助手 v1.3.5（话题暖度素材冷却：递出即冷却、事件退役、锚点复读守卫）
 
 > 本版已于 2026-12-23 部署到桌面版生产（app.asar SHA256：BE2D3427…92BE），接替 v1.3.4（83944066…AE1）。起因是用户当天质问为什么老揪着「体检」话题不放：对方 12-04 说去体检、12-17 已答结果正常，12-23 凌晨自动回复仍问「之前去体检没啥事吧」。审计确认不是模型自己想起，而是话题暖度机制把「月4日去体检了」指定为「本次唯一新话题素材」硬塞进 prompt，且该素材在旧冷却规则下结构性永生。
 

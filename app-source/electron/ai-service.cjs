@@ -43,9 +43,12 @@ const {
   cleanTopicMaterials,
   settlePendingMaterialOnIncoming,
   migrateTopicWarmthState,
+  EVENT_SLOT_PATTERNS,
   classifyGarbageFact,
   detectEventSlot,
   isOutcomeFactText,
+  isOneOffEventMaterial,
+  extractMaterialAnchors,
   checkAnchorRepeatGuard,
   pickShortClosingFallback,
   recordDeliveredMaterial,
@@ -480,10 +483,57 @@ function stripAiPrefix(text) {
   return val
 }
 
-function cleanGeneratedText(value, maxLen = 120) {
+// v1.3.6 输出清洗守卫：覆盖 think/thinking/thought/reasoning 等开闭、孤立、带属性、大小写与特殊分隔变体，
+// 不误伤普通尖括号（如 a < b、温度<37度、<3、<thinker>）。
+const THINK_TAG_NAMES = '(?:think|thinking|thought|thoughts|reasoning|internal_thought|chain_of_thought|scratchpad)'
+const THINK_PAIRED_RE = new RegExp(
+  `<\\s*\\|?\\s*(${THINK_TAG_NAMES})(?:\\s+[^>]*)?\\s*\\|?\\s*>[\\s\\S]*?<\\s*\\/\\s*\\|?\\s*\\1\\s*\\|?\\s*>`,
+  'gi',
+)
+const THINK_SPECIAL_PAIRED_RE = /<\|\s*(?:begin_of_thought|start_thinking)\s*\|>[\s\S]*?<\|\s*(?:end_of_thought|end_thinking)\s*\|>/gi
+const THINK_OPEN_TO_END_RE = new RegExp(
+  `<\\s*\\|?\\s*${THINK_TAG_NAMES}(?:\\s+[^>]*)?\\s*\\|?\\s*>[\\s\\S]*$`,
+  'gi',
+)
+const THINK_ORPHAN_TAG_RE = new RegExp(
+  `<\\s*\\/?\\s*\\|?\\s*(?:${THINK_TAG_NAMES}|begin_of_thought|end_of_thought|start_thinking|end_thinking)(?:\\s+[^>]*)?\\s*\\/?\\s*\\|?\\s*>`,
+  'gi',
+)
+const THINK_TRUNCATED_CLOSE_EOF_RE = new RegExp(
+  `<\\s*\\/\\s*\\|?\\s*(?:${THINK_TAG_NAMES}|end_of_thought|end_thinking)\\s*\\|?\\s*$`,
+  'gi',
+)
+// 非全局正则用于无状态检测，避免 lastIndex 抖动
+const THINK_LEAK_DETECT_RE = new RegExp(
+  `<\\s*\\/?\\s*\\|?\\s*(?:${THINK_TAG_NAMES}|begin_of_thought|end_of_thought|start_thinking|end_thinking)(?:\\s+[^>]*)?\\s*\\/?\\s*\\|?\\s*>|<\\s*\\/\\s*\\|?\\s*(?:${THINK_TAG_NAMES}|end_of_thought|end_thinking)\\s*\\|?\\s*$`,
+  'i',
+)
+
+function hasThinkingTagLeak(value) {
+  const s = String(value || '')
+  if (!s) return false
+  return THINK_LEAK_DETECT_RE.test(s)
+}
+
+function stripThinkingTags(value) {
   const raw = String(value || '')
-    .replace(/<think>[\s\S]*?<\/think>/gi, '')
-    .replace(/<\/?\|?thinking\|?>[\s\S]*?<\/?\|?thinking\|?>/gi, '')
+  if (!raw) return { text: '', stripped: false, matched: [] }
+  const matched = []
+  const record = (m) => {
+    if (m && matched.length < 8) matched.push(String(m).slice(0, 40))
+    return ''
+  }
+  const next = raw
+    .replace(THINK_PAIRED_RE, record)
+    .replace(THINK_SPECIAL_PAIRED_RE, record)
+    .replace(THINK_OPEN_TO_END_RE, record)
+    .replace(THINK_ORPHAN_TAG_RE, record)
+    .replace(THINK_TRUNCATED_CLOSE_EOF_RE, record)
+  return { text: next, stripped: matched.length > 0, matched }
+}
+
+function cleanGeneratedText(value, maxLen = 120) {
+  const raw = stripThinkingTags(value).text
     .replace(/```(?:\w+)?\s*/g, '')
     .replace(/\s+/g, ' ')
     .trim()
@@ -1082,6 +1132,7 @@ function isGreetingOrSimpleAck(text) {
 function isValidChineseChatReply(text) {
   const t = String(text || '').trim();
   if (!t) return false;
+  if (hasThinkingTagLeak(t)) return false;
   // 必须包含至少一个中文汉字
   if (!/[\u4e00-\u9fa5]/.test(t)) return false;
   // 严禁包含英文系统指令或模型元词汇
@@ -1963,6 +2014,212 @@ function pickTopicWarmthState(contactMemory, contact) {
   if (hasContent(m)) return m
   if (hasContent(c)) return c
   return m || c || {}
+}
+
+// v1.3.6 退役素材+锚点复读统一守卫（自动回复 / 续火花 / 主动草稿共用，账号无关）。
+const RETIRED_STOP_WORDS = new Set([
+  '关系', '朋友', '同学', '大学同学', '喜欢', '爱看', '爱吃', '爱喝', '平时', '最近', '近期',
+  '时候', '一下', '什么', '东西', '事情', '感觉', '觉得', '知道', '今天', '昨天', '前天',
+  '结果', '正常', '工作', '视频', '图集', '图片', '消息', '回复', '聊天', '分享', '关注',
+  '提到', '表示', '对方', '长期', '多次', '习惯', '状态', '内容', '进行', '要求', '使用',
+  '曾经', '已经', '后来', '之前', '以前', '去过', '做过', '看过', '听过', '说过',
+])
+
+function normalizeRetiredTextKey(text) {
+  return String(text || '')
+    .replace(/^(?:memory_fact|learning_fact|profile_background|media_card|topic_log|fact|event|pref)[:：]/i, '')
+    .replace(/^(?:关系[：:]|对方|她|他)/g, '')
+    .replace(/[\s，,。！!？?、；;：:~～…·""''‘’“”()（）《》「」[\]]+/g, '')
+    .toLowerCase()
+    .trim()
+}
+
+function stripMaterialPrefix(idOrText) {
+  return String(idOrText || '')
+    .replace(/^(?:memory_fact|learning_fact|profile_background|media_card|topic_log|fact|event|pref)[:：]/i, '')
+    .trim()
+}
+
+function extractNonSlotRetiredKeywords(text) {
+  const clean = stripMaterialPrefix(text)
+    .replace(/^(?:关系[：:]|月?\d{1,2}日|\d{1,2}月\d{1,2}日|近期|最近|之前|以前|喜欢看|喜欢吃|喜欢喝|喜欢|爱看|爱吃|爱喝|居住在|住在|做过|去了|去过|曾)/, '')
+    .replace(/[了呀啊呢吧吗嘛哦哈啦的]+$/g, '')
+    .trim()
+  if (!clean) return []
+  const out = new Set()
+  const chunks = clean.match(/[\u4e00-\u9fa5]{2,8}|[a-zA-Z0-9]{2,12}/g) || []
+  for (const ch of chunks) {
+    const trimmed = ch.replace(/[了呀啊呢吧吗嘛哦哈啦的]+$/g, '').trim()
+    if (trimmed.length < 2) continue
+    if (/^\d+日?$/.test(trimmed) || /^月\d+/.test(trimmed) || /\d+月/.test(trimmed)) continue
+    if (RETIRED_STOP_WORDS.has(trimmed)) continue
+    out.add(trimmed)
+  }
+  if (!out.size) {
+    for (const w of extractMaterialAnchors(clean)) {
+      if (w.length >= 3 && !RETIRED_STOP_WORDS.has(w)) out.add(w)
+    }
+  }
+  return [...out]
+}
+
+function buildRetiredAnchorIndex(topicWarmthState, {
+  messages = [],
+  facts = [],
+  memory = null,
+  now = Date.now(),
+} = {}) {
+  const base = normalizeTopicWarmthState(topicWarmthState)
+  const migrated = migrateTopicWarmthState(base, { facts, memory, messages, now }).state
+  const resolvedIds = new Set()
+  const resolvedNormTexts = new Set()
+  const resolvedSlots = new Set()
+  const retiredKeywords = []
+  const seenKw = new Set()
+
+  const addKeyword = (keyword, source, slot = '', re = null) => {
+    const kw = String(keyword || '').trim()
+    if (!kw || RETIRED_STOP_WORDS.has(kw)) return
+    const key = `${slot}|${kw.toLowerCase()}`
+    if (seenKw.has(key)) return
+    seenKw.add(key)
+    retiredKeywords.push({ keyword: kw, source, slot, re })
+  }
+
+  for (const slot of (migrated.resolvedEventSlots || [])) {
+    const key = String(slot || '').trim()
+    if (!key) continue
+    resolvedSlots.add(key)
+    const slotObj = EVENT_SLOT_PATTERNS.find((x) => x.slot === key)
+    if (slotObj) addKeyword(slotObj.keyword, `slot:${key}`, key, slotObj.re)
+  }
+
+  const registerResolvedMaterial = (rawId, rawText = '') => {
+    const id = String(rawId || '').trim()
+    if (id) resolvedIds.add(id)
+    const txt = String(rawText || stripMaterialPrefix(id)).trim()
+    if (!txt) return
+    const norm = normalizeRetiredTextKey(txt)
+    if (norm) resolvedNormTexts.add(norm)
+    const slot = detectEventSlot(txt)
+    if (slot) {
+      resolvedSlots.add(slot)
+      const slotObj = EVENT_SLOT_PATTERNS.find((x) => x.slot === slot)
+      if (slotObj) addKeyword(slotObj.keyword, id || txt, slot, slotObj.re)
+      return
+    }
+    for (const kw of extractNonSlotRetiredKeywords(txt)) {
+      addKeyword(kw, id || txt, '', null)
+    }
+  }
+
+  for (const matId of (migrated.resolvedMaterials || [])) {
+    registerResolvedMaterial(matId, stripMaterialPrefix(matId))
+  }
+  for (const entry of (migrated.materialLedger || [])) {
+    if (entry && entry.caught === true && isOneOffEventMaterial(entry)) {
+      registerResolvedMaterial(entry.id, entry.text)
+    }
+  }
+
+  return {
+    state: migrated,
+    resolvedIds,
+    resolvedNormTexts,
+    resolvedSlots,
+    retiredKeywords,
+  }
+}
+
+function isMaterialOrAnchorRetired(item, retiredIndex) {
+  if (!retiredIndex || !item) return { retired: false, reason: '', hit: '', slot: '' }
+  const id = typeof item === 'string' ? '' : String(item.id || '').trim()
+  const text = typeof item === 'string' ? String(item).trim() : String(item.text || '').trim()
+  if (id && retiredIndex.resolvedIds.has(id)) {
+    const slot = detectEventSlot(text || stripMaterialPrefix(id))
+    const slotObj = slot ? EVENT_SLOT_PATTERNS.find((x) => x.slot === slot) : null
+    return { retired: true, reason: 'resolved_material_id', hit: slotObj?.keyword || stripMaterialPrefix(id), slot }
+  }
+  if (!text) return { retired: false, reason: '', hit: '', slot: '' }
+  const norm = normalizeRetiredTextKey(text)
+  if (norm && retiredIndex.resolvedNormTexts.has(norm)) {
+    const slot = detectEventSlot(text)
+    const slotObj = slot ? EVENT_SLOT_PATTERNS.find((x) => x.slot === slot) : null
+    return { retired: true, reason: 'resolved_material_text', hit: slotObj?.keyword || text, slot }
+  }
+  const slot = detectEventSlot(text)
+  if (slot && retiredIndex.resolvedSlots.has(slot)) {
+    const slotObj = EVENT_SLOT_PATTERNS.find((x) => x.slot === slot)
+    return { retired: true, reason: 'resolved_event_slot', hit: slotObj?.keyword || slot, slot }
+  }
+  const textLower = text.toLowerCase()
+  for (const entry of (retiredIndex.retiredKeywords || [])) {
+    if (entry.re && entry.re.test(text)) {
+      return { retired: true, reason: 'resolved_event_slot', hit: entry.keyword, slot: entry.slot || '' }
+    }
+    if (entry.keyword && textLower.includes(entry.keyword.toLowerCase())) {
+      return { retired: true, reason: 'resolved_anchor_keyword', hit: entry.keyword, slot: entry.slot || '' }
+    }
+  }
+  return { retired: false, reason: '', hit: '', slot: '' }
+}
+
+function checkRetiredAndAnchorGuard(replyText, {
+  topicWarmthState = null,
+  messages = [],
+  facts = [],
+  memory = null,
+  now = Date.now(),
+} = {}) {
+  const clean = stripAiPrefix(stripThinkingTags(replyText).text).trim()
+  if (!clean) return { blocked: false, reason: '', hit: '', slot: '', count: 0, matchedAnswer: '' }
+
+  const retiredIndex = buildRetiredAnchorIndex(topicWarmthState, { messages, facts, memory, now })
+  const slot = detectEventSlot(clean)
+  if (slot && retiredIndex.resolvedSlots.has(slot)) {
+    const slotObj = EVENT_SLOT_PATTERNS.find((x) => x.slot === slot)
+    return {
+      blocked: true,
+      reason: 'retired_event_guard',
+      hit: slotObj?.keyword || slot,
+      slot,
+      count: 0,
+      matchedAnswer: '',
+    }
+  }
+  const cleanLower = clean.toLowerCase()
+  for (const entry of retiredIndex.retiredKeywords) {
+    if (entry.re && entry.re.test(clean)) {
+      return {
+        blocked: true,
+        reason: 'retired_event_guard',
+        hit: entry.keyword,
+        slot: entry.slot || '',
+        count: 0,
+        matchedAnswer: '',
+      }
+    }
+    if (entry.keyword && cleanLower.includes(entry.keyword.toLowerCase())) {
+      return {
+        blocked: true,
+        reason: entry.slot ? 'retired_event_guard' : 'retired_material_guard',
+        hit: entry.keyword,
+        slot: entry.slot || '',
+        count: 0,
+        matchedAnswer: '',
+      }
+    }
+  }
+
+  const anchorRes = checkAnchorRepeatGuard(clean, {
+    topicWarmthState: retiredIndex.state,
+    messages,
+    now,
+  })
+  if (anchorRes.blocked) {
+    return { ...anchorRes, slot: '' }
+  }
+  return { blocked: false, reason: '', hit: '', slot: '', count: 0, matchedAnswer: '' }
 }
 
 function collectMemoryBlockItemIds(memory, now = Date.now(), anchorLimit = 2) {
@@ -2905,8 +3162,22 @@ class AiService {
   }
 
   async post(url, options, body, opts) {
-    if (this.transport) return this.transport(url, options, body, opts)
-    return requestJson(url, options, body, opts)
+    // Zhipu GLM Flash is a thinking model: without disabling thinking the body is
+    // squeezed empty (2026-12-27 blind test 17/17 empty content). Normalize here so
+    // reply/inquiry/media/spark paths all get thinking off + max_tokens floor 1000.
+    let finalBody = body
+    try {
+      if (typeof body === 'string' && body.includes('glm-')) {
+        const parsed = JSON.parse(body)
+        if (/^glm-4\.(7|6v)-flash$/i.test(String(parsed.model || '').trim())) {
+          parsed.thinking = { type: 'disabled' }
+          if (!Number(parsed.max_tokens) || Number(parsed.max_tokens) < 1000) parsed.max_tokens = 1000
+          finalBody = JSON.stringify(parsed)
+        }
+      }
+    } catch { /* non-JSON body passes through */ }
+    if (this.transport) return this.transport(url, options, finalBody, opts)
+    return requestJson(url, options, finalBody, opts)
   }
 
   hasProvider() { return Boolean(this.storage.get().providers?.length) }
@@ -3066,8 +3337,8 @@ class AiService {
   }
 
   // 通用多模型兜底补全
-  async inquiryCompletion(messages, { temperature = 0.6, maxTokens = 300, minChars = 2, minChinese = 0, allowEmpty = false, module = 'inquiry' } = {}) {
-    const config = this.storage.get(); const providers = config.providers || []
+  async inquiryCompletion(messages, { temperature = 0.6, maxTokens = 300, minChars = 2, minChinese = 0, allowEmpty = false, module = 'inquiry', excludeGlm = false } = {}) {
+    const config = this.storage.get(); const providers = (config.providers || []).filter((p) => !excludeGlm || !/^glm-/i.test(String(p?.model || '')))
     if (!providers.length) throw new Error('请先配置可用模型')
     let provider; let out; let lastError
     for (const candidate of this.providerPool(providers)) {
@@ -3357,7 +3628,7 @@ class AiService {
     const resolvedKey = resolveWorkKey({ workKey, awemeId, shareUrl, videoPath, title, description })
     const cachedEntry = resolvedKey ? this.workCache.get(resolvedKey, { now: nowMs }) : { hitCore: false, hitConsensus: false }
 
-    const analysisModel = this.pricing?.roles?.analysis || config.settings?.analysisModel || 'gemini-3.8-flash'
+    const analysisModel = config.settings?.analysisModel || this.pricing?.roles?.analysis || 'gemini-3.8-flash'
     const escalationModel = this.pricing?.roles?.escalation || 'gemini-4-hydrogen'
 
     // 1) 命中 core 缓存（180 天）：绝不重跑视频/图文理解（$0 视觉开销）
@@ -4382,9 +4653,7 @@ class AiService {
       const analysisFrames = singleImageVision ? frames.slice(0, 1) : frames
       const visionProviders = configuredProviders.filter((item) => isVisionCapable(item))
       const isImagePost = media.mediaKind === 'image' || media.mediaKind === 'album' || media.mediaKind === 'note' || media.captureSource === 'aweme_images_data'
-      const preferAnalysisModel = isImagePost
-        ? (this.pricing?.roles?.analysis || 'gemini-3.8-flash')
-        : (config.settings?.analysisModel || '')
+      const preferAnalysisModel = config.settings?.analysisModel || this.pricing?.roles?.analysis || 'gemini-3.8-flash'
       mediaAnalysis = await this.analyzeMediaFrames({
         contact: contactWithTone,
         incoming,
@@ -4462,15 +4731,27 @@ class AiService {
     const configuredStrong = (configuredProviders || []).filter((p) => !isWeakTextModel(p))
     const allWeakConfigured = (configuredProviders || []).length > 0 && configuredStrong.length === 0
     const generationPool = strongPool.length ? strongPool : (allWeakConfigured ? fullPool : [])
+    let thinkTagStripped = false
+    let thinkTagMatches = []
+    let retiredGuardHit = ''
+    let retiredGuardReason = ''
+
     const extractReplyAndPiggy = (resp) => {
       const rawContent = rawMessageText(resp)
       if (String(rawContent || '').trim()) {
-        const piggy = parsePiggybackResponse(rawContent)
+        const thinkRes = stripThinkingTags(rawContent)
+        if (thinkRes.stripped) {
+          thinkTagStripped = true
+          for (const m of thinkRes.matched) {
+            if (thinkTagMatches.length < 8) thinkTagMatches.push(m)
+          }
+        }
+        const piggy = parsePiggybackResponse(thinkRes.text)
         const cleaned = cleanGeneratedText(piggy.replyText, 600)
-        return { rawContent, piggy, candidateText: cleaned }
+        return { rawContent, sanitizedRaw: thinkRes.text, thinkRes, piggy, candidateText: cleaned }
       }
       const fallback = choiceText(resp)
-      return { rawContent, piggy: { replyText: fallback, delta: null, deltaError: null }, candidateText: fallback }
+      return { rawContent, sanitizedRaw: rawContent, thinkRes: { text: rawContent, stripped: false, matched: [] }, piggy: { replyText: fallback, delta: null, deltaError: null }, candidateText: fallback }
     }
 
     let provider
@@ -4489,7 +4770,14 @@ class AiService {
       out = undefined
       lastError = undefined
       winningPiggy = null
-      const isAnchorGuardReason = firstGuardRejection && (firstGuardRejection.reason === 'anchor_repeat_guard' || firstGuardRejection.reason === 'answered_question_repeat_guard')
+      let thinkEmptyFallbackProvider = null
+      let thinkEmptyMatched = []
+      const isAnchorGuardReason = firstGuardRejection && (
+        firstGuardRejection.reason === 'anchor_repeat_guard'
+        || firstGuardRejection.reason === 'answered_question_repeat_guard'
+        || firstGuardRejection.reason === 'retired_event_guard'
+        || firstGuardRejection.reason === 'retired_material_guard'
+      )
       const correctionSuffix = firstGuardRejection
         ? [
             { role: 'assistant', content: firstGuardRejection.text },
@@ -4497,7 +4785,9 @@ class AiService {
               role: 'user',
               content: isAnchorGuardReason
                 ? `【护栏纠偏再生（仅此1次机会）】上一句被拦截：原因=${firstGuardRejection.reason}${firstGuardRejection.hit ? `，命中已重复/已回答的话题锚点=「${firstGuardRejection.hit}」` : ''}。绝对禁止再提该锚点词，绝对禁止再追问历史对话中已经回答过的问题！请改用6到14字自然口语短句简短接话或收住（不追问、不开新话题、不复述旧事件）。只输出正文：`
-                : `【护栏纠偏再生（仅此1次机会）】上一句被拦截：原因=${firstGuardRejection.reason}${firstGuardRejection.hit ? `，命中禁用词/片段=「${firstGuardRejection.hit}」` : ''}。请彻底换角度重写一条6到18字自然口语短句：严禁复述任何标题、话题标签或作者名；严禁声称自己刷到过/看过或作出“先收着/晚点看/明天看”等假承诺；禁用套话黑名单（看乐了/看愣了/我也刷到了/笑死/绝了/这谁顶得住/先收着/明天看）；禁止复用近期回复开头前4字；若涉及时间线重问已答问题，严禁再追问已答问题。只输出正文：`,
+                : (firstGuardRejection.reason === 'think_tag_empty_after_strip'
+                    ? '【护栏纠偏再生（仅此1次机会）】上一句只输出了思考标签或剥离标签后为空。严禁输出任何 <think>/<thinking>/<reasoning> 等标签！请直接输出一条6到14字自然口语中文回复正文：'
+                    : `【护栏纠偏再生（仅此1次机会）】上一句被拦截：原因=${firstGuardRejection.reason}${firstGuardRejection.hit ? `，命中禁用词/片段=「${firstGuardRejection.hit}」` : ''}。请彻底换角度重写一条6到18字自然口语短句：严禁复述任何标题、话题标签或作者名；严禁声称自己刷到过/看过或作出“先收着/晚点看/明天看”等假承诺；禁用套话黑名单（看乐了/看愣了/我也刷到了/笑死/绝了/这谁顶得住/先收着/明天看）；禁止复用近期回复开头前4字；若涉及时间线重问已答问题，严禁再追问已答问题。只输出正文：`),
             },
           ]
         : []
@@ -4523,12 +4813,23 @@ class AiService {
           }
           // "[不回复]"决策经清洗后为空串：这里放行（由循环外的 skipped 分支处理）；
           // 其余空内容或异常短回复明确视为失败并自动切换备用模型
-          const { rawContent, piggy, candidateText } = extractReplyAndPiggy(out)
+          const { rawContent, thinkRes, piggy, candidateText } = extractReplyAndPiggy(out)
+          if (thinkRes?.stripped) {
+            this.storage.addLog?.({
+              type: 'think_tag_guard_stripped',
+              message: `${contact?.name || '联系人'} 回复检测到思考标签残留（${thinkRes.matched.join(',')}），已剥离清洗`,
+              detail: { name: contact?.name || '', channel: 'reply', model: candidate.model, matched: thinkRes.matched, before: String(rawContent || '').slice(0, 160), after: String(candidateText || '').slice(0, 160) },
+            })
+          }
           const isSkip = isNoReplyDecision(rawContent) || isNoReplyDecision(piggy.replyText) || isNoReplyDecision(candidateText)
           const hasLeak = detectFormatLeak(candidateText).leaked
           const isPilotPureEmoji = Boolean(pilotCtx && isPureEmojiReply(candidateText))
           if (!isSkip && !hasLeak && !isPilotPureEmoji && isEmptyOrTooShortReply(candidateText, { minChars: 2, minChinese: 2 })) {
-            const emptyErr = new Error('模型接口返回空内容或异常短回复，视为失败并自动切换备用模型')
+            if (thinkRes?.stripped) {
+              thinkEmptyFallbackProvider = candidate
+              thinkEmptyMatched = [...thinkRes.matched]
+            }
+            const emptyErr = new Error(thinkRes?.stripped ? '思考标签剥离后为空或异常短回复，视为失败并自动切换备用模型' : '模型接口返回空内容或异常短回复，视为失败并自动切换备用模型')
             emptyErr.aiResponse = out
             throw emptyErr
           }
@@ -4569,7 +4870,31 @@ class AiService {
           this.storage.addLog?.({ type: 'ai_provider_failed', message: `${candidate.name || candidate.model} 生成失败，正在尝试备用模型`, detail: failureLogDetail(candidate, error, out, 'reply') })
         }
       }
-      if (!provider || !out) throw lastError || new Error('没有可用的 AI 模型')
+      if (!provider || !out) {
+        if (thinkEmptyFallbackProvider) {
+          if (guardAttempt === 0) {
+            firstGuardRejection = { text: thinkEmptyMatched.join(' '), reason: 'think_tag_empty_after_strip', hit: thinkEmptyMatched.join(',') }
+            guardRegenerated = true
+            this.storage.addLog?.({
+              type: 'media_guard_regen_triggered',
+              message: `${contact?.name || '联系人'} 思考标签剥离后为空或残片，共用再生预算重新生成 1 次`,
+              detail: { name: contact?.name || '', channel: 'reply', reason: 'think_tag_empty_after_strip', hit: thinkEmptyMatched.join(','), model: thinkEmptyFallbackProvider.model },
+            })
+            continue
+          }
+          provider = thinkEmptyFallbackProvider
+          text = pickShortClosingFallback(incoming)
+          text2 = ''
+          guardFallbackUsed = true
+          this.storage.addLog?.({
+            type: 'anchor_guard_fallback',
+            message: `${contact?.name || '联系人'} 思考标签剥离后仍为空或残片，改用简短收住兜底`,
+            detail: { name: contact?.name || '', channel: 'reply', reason: 'think_tag_empty_after_strip', fallbackText: text, model: provider.model },
+          })
+          break
+        }
+        throw lastError || new Error('没有可用的 AI 模型')
+      }
 
     if (winningPiggy?.deltaError) {
       this.storage.addLog?.({
@@ -4872,12 +5197,16 @@ class AiService {
       if (!guardBlock && !publicComment && !skipTextChecksForPilotPureEmoji) {
         const anchorGuardState = pilotCtx ? pilotCtx.settledWarmthState : pickTopicWarmthState(contactMemory, safeContact)
         const anchorGuardMsgs = pilotCtx ? pilotCtx.allMessages : (Array.isArray(safeContact?.learning?.messages) ? safeContact.learning.messages : [])
-        const anchorRes = checkAnchorRepeatGuard(text, {
+        const anchorRes = checkRetiredAndAnchorGuard(text, {
           topicWarmthState: anchorGuardState,
           messages: anchorGuardMsgs,
+          facts: safeContact?.learning?.facts || [],
+          memory: contactMemory,
           now: nowMs,
         })
         if (anchorRes.blocked) {
+          retiredGuardHit = anchorRes.hit || ''
+          retiredGuardReason = anchorRes.reason || ''
           guardBlock = {
             reason: anchorRes.reason,
             hit: anchorRes.hit || '',
@@ -4894,19 +5223,25 @@ class AiService {
           this.storage.addLog?.({
             type: 'media_guard_regen_triggered',
             message: `${contact?.name || '联系人'} 草稿触发护栏（${guardBlock.reason}），带纠偏指令重新生成 1 次`,
-            detail: { name: contact?.name || '', reason: guardBlock.reason, hit: guardBlock.hit || '', rejectedText: text, model: provider.model },
+            detail: { name: contact?.name || '', channel: 'reply', reason: guardBlock.reason, hit: guardBlock.hit || '', rejectedText: text, model: provider.model },
           })
           continue
         }
-        // v1.3.5：锚点复读/已答问句护栏重生成仍命中时，走简短收住兜底，不硬发复读句
-        if (guardBlock.reason === 'anchor_repeat_guard' || guardBlock.reason === 'answered_question_repeat_guard') {
+        // v1.3.5/v1.3.6：退役素材/锚点复读/已答问句护栏重生成仍命中时，走简短收住兜底，不硬发复读句
+        if (
+          guardBlock.reason === 'anchor_repeat_guard'
+          || guardBlock.reason === 'answered_question_repeat_guard'
+          || guardBlock.reason === 'retired_event_guard'
+          || guardBlock.reason === 'retired_material_guard'
+        ) {
           const fallbackText = pickShortClosingFallback(incoming)
           guardFallbackUsed = true
           this.storage.addLog?.({
             type: 'anchor_guard_fallback',
-            message: `${contact?.name || '联系人'} 锚点复读守卫再生 1 次仍命中（${guardBlock.reason}:${guardBlock.hit || ''}），改用简短收住兜底`,
+            message: `${contact?.name || '联系人'} 退役/锚点守卫再生 1 次仍命中（${guardBlock.reason}:${guardBlock.hit || ''}），改用简短收住兜底`,
             detail: {
               name: contact?.name || '',
+              channel: 'reply',
               firstRejectedText: firstGuardRejection?.text || '',
               firstReason: firstGuardRejection?.reason || '',
               firstHit: firstGuardRejection?.hit || '',
@@ -4961,9 +5296,9 @@ class AiService {
         }
       }
 
-      // 终极安全栅栏：绝不允许发出无中文、英文系统词泄露或乱码的回复
-      if (!skipTextChecksForPilotPureEmoji && !isValidChineseChatReply(text)) {
-        this.storage.addLog?.({ type: 'ai_reply_rejected', message: `${contact?.name || '联系人'} 的回复存在语言异常或英文乱码（${text.slice(0, 30)}），已终极拦截拒发`, detail: { rejectedText: text, model: provider.model } })
+      // 终极安全栅栏：绝不允许发出无中文、英文系统词泄露、思考标签残留或乱码的回复
+      if (hasThinkingTagLeak(text) || (!skipTextChecksForPilotPureEmoji && !isValidChineseChatReply(text))) {
+        this.storage.addLog?.({ type: 'ai_reply_rejected', message: `${contact?.name || '联系人'} 的回复存在语言异常、思考标签残留或英文乱码（${text.slice(0, 30)}），已终极拦截拒发`, detail: { rejectedText: text, model: provider.model, thinkTagLeak: hasThinkingTagLeak(text) } })
         return { ok: true, text: '', text2: '', labeledText: '', skipped: true, rejected: true, model: provider.model, provider: provider.name, aiLabel: aiLabel(provider), showAiModelLabel, elapsedMs: Date.now() - started, tokens: usageTracker }
       }
 
@@ -5150,6 +5485,9 @@ class AiService {
         mediaSignal,
         guardRegenerated,
         guardFallbackUsed,
+        thinkTagStripped,
+        ...(thinkTagMatches.length ? { thinkTagMatches } : {}),
+        ...(retiredGuardReason ? { retiredGuardReason, retiredGuardHit } : {}),
         selectedMaterial: pilotCtx?.selectedMaterial
           ? {
               id: pilotCtx.selectedMaterial.id,
@@ -5193,6 +5531,8 @@ class AiService {
       commentGrade: commentGradeInfo.grade,
       mediaSignal,
       guardRegenerated,
+      guardFallbackUsed,
+      thinkTagStripped,
       workResult,
       effectiveMode: modeConfig.mode,
       modeSource: modeConfig.source,
@@ -5365,11 +5705,46 @@ class AiService {
       this.storage.addLog({ type: 'ai_reply_rejected', message: `${contact?.name || '联系人'} 的开场与今天发给其他朋友的开场过于相似（群发感），已拦截拒发`, detail: { rejectedText: String(text).slice(0, 80) } })
       throw new Error('开场与今日其他开场重复，已拦截拒发')
     }
-    if (detectFormatLeak(text).leaked) {
-      this.storage.addLog({ type: 'ai_reply_rejected', message: `${contact?.name || '联系人'} 的问候文案存在格式泄露，已拦截拒发`, detail: { rejectedText: String(text).slice(0, 80) } })
-      throw new Error('生成的文案存在格式泄露，已拦截拒发')
+    if (detectFormatLeak(text).leaked || hasThinkingTagLeak(text)) {
+      this.storage.addLog({ type: 'ai_reply_rejected', message: `${contact?.name || '联系人'} 的问候文案存在格式或思考标签泄露，已拦截拒发`, detail: { rejectedText: String(text).slice(0, 80), thinkTagLeak: hasThinkingTagLeak(text) } })
+      throw new Error('生成的文案存在格式或思考标签泄露，已拦截拒发')
     }
     if (!publicComment) {
+      const sparkRetiredCheck = checkRetiredAndAnchorGuard(text, {
+        topicWarmthState: pickTopicWarmthState(contactMem, contact),
+        messages: recent,
+        facts: learning?.facts || [],
+        memory: contactMem,
+        now: nowMs,
+      })
+      if (sparkRetiredCheck.blocked) {
+        this.storage.addLog?.({
+          type: 'media_guard_regen_triggered',
+          message: `${contact?.name || '联系人'} 播报续火花触发退役/锚点守卫（${sparkRetiredCheck.reason}:${sparkRetiredCheck.hit}），重新生成 1 次`,
+          detail: { name: contact?.name || '', channel: 'spark_broadcast', reason: sparkRetiredCheck.reason, hit: sparkRetiredCheck.hit, rejectedText: String(text).slice(0, 80) },
+        })
+        const retry = await generate(`注意：绝对禁止提及「${sparkRetiredCheck.hit}」等已退役或重复的话题锚点，请改写为不含该词的纯日常问候。`)
+        const retryText = cleanGeneratedText(retry.text || '', 300)
+        const retryCheck = checkRetiredAndAnchorGuard(retryText, {
+          topicWarmthState: pickTopicWarmthState(contactMem, contact),
+          messages: recent,
+          facts: learning?.facts || [],
+          memory: contactMem,
+          now: nowMs,
+        })
+        if (retryText && !retryCheck.blocked && !isRobotic(retryText) && !hasThinkingTagLeak(retryText) && !crossConflict(retryText)) {
+          text = retryText
+          result = retry
+        } else {
+          const fallbackText = pickSparkFallbackGreeting(nowMs)
+          this.storage.addLog?.({
+            type: 'anchor_guard_fallback',
+            message: `${contact?.name || '联系人'} 播报续火花退役/锚点守卫再生仍命中，改用普通问候兜底`,
+            detail: { name: contact?.name || '', channel: 'spark_broadcast', reason: sparkRetiredCheck.reason, hit: sparkRetiredCheck.hit, fallbackText },
+          })
+          return { ok: true, text: fallbackText, fallback: true, guardRegenerated: true, guardFallbackUsed: true, model: result.model, provider: result.provider, aiLabel: result.aiLabel, elapsedMs: Date.now() - started, tokens: result.usage }
+        }
+      }
       const recallCheck = checkMemoryRecallGuard(text, contactMem, learning, nowMs)
       if (recallCheck.blocked) {
         this.storage.addLog({ type: 'ai_reply_rejected', message: `${contact?.name || '联系人'} 的问候文案触发无依据记忆召回，已拦截拒发`, detail: { rejectedText: String(text).slice(0, 80), reason: recallCheck.reason } })
@@ -5438,7 +5813,7 @@ class AiService {
       this.storage.addLog({ type: 'ai_reply_rejected', message: `${contact?.name || '联系人'} 的伴聊文案因含攻击性或刻薄评判被拦截拒发`, detail: { rejectedText: text.slice(0, 80) } })
       throw new Error('生成的文案未通过善意检查')
     }
-    const flawed = (value) => !value || isReasoningLeak(value) || isHollowOrMeta(value) || detectFormatLeak(value).leaked
+    const flawed = (value) => !value || isReasoningLeak(value) || isHollowOrMeta(value) || detectFormatLeak(value).leaked || hasThinkingTagLeak(value)
     if (flawed(text)) {
       const retry = await this.inquiryCompletion([
         { role: 'system', content: instruction },
@@ -5448,10 +5823,42 @@ class AiService {
       if (retryText && !flawed(retryText)) text = retryText
     }
     if (flawed(text)) {
-      this.storage.addLog({ type: 'ai_reply_rejected', message: `${contact?.name || '联系人'} 的伴聊文案疑似模型思考过程或元话语，已拦截拒发`, detail: { rejectedText: String(text).slice(0, 120) } })
+      this.storage.addLog({ type: 'ai_reply_rejected', message: `${contact?.name || '联系人'} 的伴聊文案疑似模型思考过程或元话语，已拦截拒发`, detail: { rejectedText: String(text).slice(0, 120), thinkTagLeak: hasThinkingTagLeak(text) } })
       throw new Error('生成的伴聊文案疑似思考过程，已拦截拒发')
     }
     if (!publicComment) {
+      const compRetiredCheck = checkRetiredAndAnchorGuard(text, {
+        topicWarmthState: pickTopicWarmthState(contactMem, contact),
+        messages: recent,
+        facts: learning?.facts || [],
+        memory: contactMem,
+        now: nowMs,
+      })
+      if (compRetiredCheck.blocked) {
+        const retry = await this.inquiryCompletion([
+          { role: 'system', content: instruction },
+          { role: 'user', content: `上一稿命中已退役或重复的话题锚点「${compRetiredCheck.hit}」，禁止再提该词，换一句自然短问候。` },
+        ], { temperature: 0.85, maxTokens: 500, minChars: 2, minChinese: 2 })
+        const retryText = cleanGeneratedText(retry.text || '')
+        const retryCheck = checkRetiredAndAnchorGuard(retryText, {
+          topicWarmthState: pickTopicWarmthState(contactMem, contact),
+          messages: recent,
+          facts: learning?.facts || [],
+          memory: contactMem,
+          now: nowMs,
+        })
+        if (retryText && !flawed(retryText) && !retryCheck.blocked) {
+          text = retryText
+        } else {
+          this.storage.addLog?.({
+            type: 'anchor_guard_fallback',
+            message: `${contact?.name || '联系人'} 伴聊文案触发退役/锚点守卫且再生仍命中，改用普通问候兜底`,
+            detail: { name: contact?.name || '', channel: 'companion', reason: compRetiredCheck.reason, hit: compRetiredCheck.hit },
+          })
+          const fallbackText = pickSparkFallbackGreeting(nowMs)
+          return { ok: true, text: fallbackText, fallback: true, guardRegenerated: true, guardFallbackUsed: true, model: result.model, provider: result.provider, aiLabel: result.aiLabel, elapsedMs: Date.now() - started }
+        }
+      }
       const recallCheck = checkMemoryRecallGuard(text, contactMem, learning, nowMs)
       if (recallCheck.blocked) {
         this.storage.addLog({ type: 'ai_reply_rejected', message: `${contact?.name || '联系人'} 的伴聊文案触发无依据记忆召回，已拦截拒发`, detail: { rejectedText: String(text).slice(0, 80), reason: recallCheck.reason } })
@@ -5489,7 +5896,8 @@ class AiService {
 <output_format>用极短的中文短语写每条事实，各条之间用"；"隔开一次性输出。没有值得记住的就只输出“无”。${context}</output_format>`,
       },
       { role: 'user', content: transcript },
-    ], { temperature: 0.2, maxTokens: 400, minChars: 1 })
+    ], { temperature: 0.2, maxTokens: 400, minChars: 1, excludeGlm: true }).catch(() => null)
+    if (!result) return { ok: true, facts: existingTexts.map((text) => ({ at: new Date().toISOString(), text })) }
     const mined = String(result.text || '')
       .split(/(?:\n+|\s*[-•·]\s+|[；;])/)
       .map((line) => line.replace(/^[-•·]\s*/, '').trim())
@@ -5544,7 +5952,8 @@ class AiService {
 <output_format>只输出一句话纯文本。${context}</output_format>`,
       },
       { role: 'user', content: transcript },
-    ], { temperature: 0.2, maxTokens: 400, minChars: 4, minChinese: 2 })
+    ], { temperature: 0.2, maxTokens: 400, minChars: 4, minChinese: 2, excludeGlm: true }).catch(() => null)
+    if (!result) return { ok: true, topics: Array.isArray(existing) ? existing : [] }
     const summary = cleanTopicSummary(result.text)
     if (!summary) return { ok: true, topics: Array.isArray(existing) ? existing : [] }
     const nextEntry = hasMediaInWindow
@@ -5622,7 +6031,7 @@ class AiService {
     this.costGate?.recordUsage?.({ model: provider.model, module: 'proactive_veto', usage, now: nowMs })
     this.noteProviderSuccess(provider)
 
-    const raw = String(rawMessageText(out) || '').trim()
+    const raw = stripThinkingTags(String(rawMessageText(out) || '')).text.trim()
     const parsed = parseVetoResult(raw, { hookText: cleanHookText })
     return {
       veto: parsed.veto,
@@ -5653,8 +6062,14 @@ class AiService {
     const provider = strongPool.find((p) => p.model === primaryModel) || strongPool.find((p) => /hydrogen/i.test(String(p.model || ''))) || strongPool[0]
     if (!provider) return null
 
-    // 仅允许引用：① hook 原话；② 带 source_quote 的未过期 facts；③ topicLog / unfinishedTopics 未完话题
+    // 仅允许引用：① hook 原话；② 带 source_quote 的未过期且未退役 facts；③ topicLog / unfinishedTopics 未完话题
     const rawProactiveMsgs = Array.isArray(contact?.learning?.messages) ? contact.learning.messages : []
+    const proactiveRetiredIndex = buildRetiredAnchorIndex(pickTopicWarmthState(contactMem, contact), {
+      messages: rawProactiveMsgs,
+      facts: contact?.learning?.facts || [],
+      memory: contactMem,
+      now: nowMs,
+    })
     const proactiveMediaRoundIdx = collectMediaRoundMessageIndexes(rawProactiveMsgs)
     const verifiedFacts = []
     const seenFactText = new Set()
@@ -5665,6 +6080,7 @@ class AiService {
       if (f.expires_at && new Date(f.expires_at).getTime() <= nowMs) return
       if (FACT_NOISE_RE.test(f.text)) return
       if (isMediaDerivedFact(f, rawProactiveMsgs, proactiveMediaRoundIdx)) return
+      if (isMaterialOrAnchorRetired(f, proactiveRetiredIndex).retired) return
       if (!seenFactText.has(f.text)) {
         seenFactText.add(f.text)
         verifiedFacts.push({ ...f, source_quote: quote })
@@ -5789,7 +6205,22 @@ ${topicsText}
     this.noteProviderSuccess(provider)
 
     const text = stripTrailingPeriod(cleanGeneratedText(choiceText(out, 240), 240))
-    if (!text || detectFormatLeak(text).leaked || isReasoningLeak(text) || hasEthicsIssue(text)) {
+    if (!text || hasThinkingTagLeak(text) || detectFormatLeak(text).leaked || isReasoningLeak(text) || hasEthicsIssue(text)) {
+      return null
+    }
+    const proactiveRetiredGuard = checkRetiredAndAnchorGuard(text, {
+      topicWarmthState: pickTopicWarmthState(contactMem, contact),
+      messages: rawProactiveMsgs,
+      facts: contact?.learning?.facts || [],
+      memory: contactMem,
+      now: nowMs,
+    })
+    if (proactiveRetiredGuard.blocked) {
+      this.storage.addLog?.({
+        type: 'proactive_draft_retired_rejected',
+        message: `${contact?.name || '联系人'} 的主动草稿触发退役/锚点守卫（${proactiveRetiredGuard.reason}:${proactiveRetiredGuard.hit}），已拦截`,
+        detail: { name: contact?.name || '', channel: 'proactive_draft', reason: proactiveRetiredGuard.reason, hit: proactiveRetiredGuard.hit, rejectedText: text },
+      })
       return null
     }
     const zhCount = (text.match(/[\u4e00-\u9fa5]/g) || []).length
@@ -5932,8 +6363,27 @@ ${topicsText}
     const usedLedgerEntries7d = priorLedgerEntries7d
     const usedAnchors7d = [...new Set(usedLedgerEntries7d.flatMap((e) => e.anchorTexts || []).filter(Boolean))]
 
-    // 取材 1：已核实带 source_quote 且未污染、7 天内未用过的 facts
+    // 取材 1：已核实带 source_quote 且未污染、未退役、7 天内未用过的 facts
     const rawSparkMsgs = Array.isArray(contact?.learning?.messages) ? contact.learning.messages : []
+    const sparkTopicWarmthRaw = pickTopicWarmthState(contactMem, contact)
+    const retiredIndex = buildRetiredAnchorIndex(sparkTopicWarmthRaw, {
+      messages: rawSparkMsgs,
+      facts: contact?.learning?.facts || [],
+      memory: contactMem,
+      now: nowMs,
+    })
+    const retiredFilteredAnchors = []
+    const recordRetiredFiltered = (item, res, pool) => {
+      if (retiredFilteredAnchors.length < 20) {
+        retiredFilteredAnchors.push({
+          pool,
+          id: String(item?.id || ''),
+          text: String(item?.text || item || '').slice(0, 60),
+          reason: res.reason,
+          hit: res.hit,
+        })
+      }
+    }
     const sparkRawMediaRoundIdx = collectMediaRoundMessageIndexes(rawSparkMsgs)
     const verifiedFacts = []
     const seenFactText = new Set()
@@ -5944,6 +6394,11 @@ ${topicsText}
       if (f.expires_at && new Date(f.expires_at).getTime() <= nowMs) return
       if (isPollutedFactText(f.text)) return
       if (isMediaDerivedFact(f, rawSparkMsgs, sparkRawMediaRoundIdx)) return
+      const retiredRes = isMaterialOrAnchorRetired(f, retiredIndex)
+      if (retiredRes.retired) {
+        recordRetiredFiltered(f, retiredRes, 'verifiedFacts')
+        return
+      }
       if (isAnchorUsedInLedger(f.text, f.id || '', usedLedgerEntries7d)) return
       if (!seenFactText.has(f.text)) {
         seenFactText.add(f.text)
@@ -5960,7 +6415,7 @@ ${topicsText}
       collectVerifiedFact(f)
     }
 
-    // 取材 2：未完话题 topicLog / unfinishedTopics（剔除污染与 7 天已用锚点）
+    // 取材 2：未完话题 topicLog / unfinishedTopics（剔除污染、退役与 7 天已用锚点）
     const unfinishedTopics = []
     const seenTopicText = new Set()
     const collectTopic = (t) => {
@@ -5968,6 +6423,11 @@ ${topicsText}
       const txt = cleanTopicSummary(t?.text || t)
       if (!txt || isPollutedFactText(txt) || seenTopicText.has(txt)) return
       if (t?.expires_at && new Date(t.expires_at).getTime() <= nowMs) return
+      const retiredRes = isMaterialOrAnchorRetired({ id: t?.id || '', text: txt }, retiredIndex)
+      if (retiredRes.retired) {
+        recordRetiredFiltered({ id: t?.id || '', text: txt }, retiredRes, 'unfinishedTopics')
+        return
+      }
       if (isAnchorUsedInLedger(txt, t?.id || '', usedLedgerEntries7d)) return
       seenTopicText.add(txt)
       unfinishedTopics.push({ text: txt, at: t?.at || '', id: t?.id || '' })
@@ -5997,11 +6457,15 @@ ${topicsText}
         return true
       })
       .slice(-6)
-    const substantiveContactSnippets = recentSnippets.filter((m) => (
-      m.role === 'contact'
-      && isSubstantiveContactMessage(m)
-      && !isAnchorUsedInLedger(m.text, '', usedLedgerEntries7d)
-    ))
+    const substantiveContactSnippets = recentSnippets.filter((m) => {
+      if (m.role !== 'contact' || !isSubstantiveContactMessage(m)) return false
+      const retiredRes = isMaterialOrAnchorRetired({ id: '', text: m.text }, retiredIndex)
+      if (retiredRes.retired) {
+        recordRetiredFiltered({ id: '', text: m.text }, retiredRes, 'substantiveContactSnippets')
+        return false
+      }
+      return !isAnchorUsedInLedger(m.text, '', usedLedgerEntries7d)
+    })
 
     const isPilot = isTopicWarmthPilot(contact, config.settings)
     let pilotSparkCtx = null
@@ -6082,13 +6546,34 @@ ${topicsText}
       }
     }
 
-    const pilotAvailableItems = pilotSparkCtx ? pilotSparkCtx.cleanedMaterials.available : []
+    const pilotAvailableItems = (pilotSparkCtx ? pilotSparkCtx.cleanedMaterials.available : []).filter((m) => {
+      const retiredRes = isMaterialOrAnchorRetired({ id: m?.id || '', text: m?.text || '' }, retiredIndex)
+      if (retiredRes.retired) {
+        recordRetiredFiltered(m, retiredRes, 'pilotAvailableItems')
+        return false
+      }
+      return true
+    })
+    if (retiredFilteredAnchors.length > 0) {
+      this.storage.addLog?.({
+        type: 'spark_retired_anchor_filtered',
+        message: `${contact?.name || '联系人'} 续火花锚点池已排除 ${retiredFilteredAnchors.length} 条退役素材/锚点`,
+        detail: {
+          name: contact?.name || '',
+          channel: 'spark',
+          filteredCount: retiredFilteredAnchors.length,
+          filtered: retiredFilteredAnchors,
+          resolvedMaterials: [...retiredIndex.resolvedIds],
+          resolvedEventSlots: [...retiredIndex.resolvedSlots],
+        },
+      })
+    }
     const anchorItems = [
       ...verifiedFacts.map((f) => ({ id: f.id || '', text: f.text })),
       ...unfinishedTopics.map((t) => ({ id: t.id || '', text: t.text })),
       ...substantiveContactSnippets.map((m) => ({ id: '', text: m.text })),
       ...pilotAvailableItems.map((m) => ({ id: m.id || '', text: m.text })),
-    ].filter((x) => x.text)
+    ].filter((x) => x.text && !isMaterialOrAnchorRetired(x, retiredIndex).retired)
     const anchors = anchorItems.map((x) => x.text)
     const isEmptyMaterialPool = (
       verifiedFacts.length === 0
@@ -6178,6 +6663,13 @@ ${snippetsText}${pilotSparkCtx ? `\n\n${pilotSparkCtx.timelineBlock}` : ''}${rec
 
     const MAX_OPENER_ATTEMPTS = 3
     let lastOpenerViolations = []
+    let guardRegenerated = false
+    let guardFallbackUsed = false
+    let firstGuardRejection = null
+    let thinkTagStripped = false
+    let thinkTagMatches = []
+    let retiredGuardHit = ''
+    let retiredGuardReason = ''
 
     const groundedMem = {
       callName: contactMem?.callName || '',
@@ -6206,11 +6698,16 @@ ${snippetsText}${pilotSparkCtx ? `\n\n${pilotSparkCtx.timelineBlock}` : ''}${rec
         message: `${contact?.name || '联系人'} 的续火花校验未通过（${reasonCode}），已回退普通问候`,
         detail: {
           name: contact?.name || '',
+          channel: 'spark',
           attempts: attemptsUsed,
           reason: reasonCode,
           lastViolations: violations,
           rejectedText,
           fallbackText,
+          guardRegenerated,
+          guardFallbackUsed: true,
+          thinkTagStripped,
+          ...(retiredGuardReason ? { retiredGuardReason, retiredGuardHit } : {}),
           model: winner.model,
         },
       })
@@ -6220,6 +6717,10 @@ ${snippetsText}${pilotSparkCtx ? `\n\n${pilotSparkCtx.timelineBlock}` : ''}${rec
         anchors: [],
         openerType: 'fallback_greeting',
         fallback: true,
+        guardRegenerated,
+        guardFallbackUsed: true,
+        thinkTagStripped,
+        retiredAnchorsFilteredCount: retiredFilteredAnchors.length,
         attempts: attemptsUsed,
         model: winner.model,
         provider: winner.name,
@@ -6230,11 +6731,13 @@ ${snippetsText}${pilotSparkCtx ? `\n\n${pilotSparkCtx.timelineBlock}` : ''}${rec
     for (let attempt = 1; attempt <= MAX_OPENER_ATTEMPTS; attempt += 1) {
       const attemptUserPrompt = attempt === 1
         ? userPrompt
-        : `${userPrompt}\n\n【重试提示】上一次生成未通过校验（${lastOpenerViolations.join(',')}）：请严格写成单句短话（全篇<=36字、首句<=24字），禁两段式查户口和书面连接词，禁复读近几日消息或已用锚点，严禁编造素材池外任何喜好/关系/经历/数字。`
+        : `${userPrompt}\n\n【重试提示】上一次生成未通过校验（${lastOpenerViolations.join(',')}）：${firstGuardRejection?.hit ? `绝对禁止提及「${firstGuardRejection.hit}」等已退役或重复话题锚点！` : ''}请严格写成单句短话（全篇<=36字、首句<=24字），禁两段式查户口和书面连接词，禁复读近几日消息或已用锚点，严禁输出思考标签，严禁编造素材池外任何喜好/关系/经历/数字。`
 
       let winner = null
       let out = null
       let candidateText = ''
+      let attemptThinkEmpty = false
+      let attemptThinkMatched = []
 
       for (const candidate of orderedPool) {
         try {
@@ -6280,8 +6783,29 @@ ${snippetsText}${pilotSparkCtx ? `\n\n${pilotSparkCtx.timelineBlock}` : ''}${rec
               throw budgetErr
             }
           }
+          const rawOutContent = rawMessageText(out)
+          const thinkCheck = stripThinkingTags(rawOutContent)
+          if (thinkCheck.stripped) {
+            thinkTagStripped = true
+            for (const m of thinkCheck.matched) {
+              if (thinkTagMatches.length < 8) thinkTagMatches.push(m)
+            }
+            attemptThinkMatched = thinkCheck.matched
+            this.storage.addLog?.({
+              type: 'think_tag_guard_stripped',
+              message: `${contact?.name || '联系人'} 续火花检测到思考标签残留（${thinkCheck.matched.join(',')}），已剥离清洗`,
+              detail: { name: contact?.name || '', channel: 'spark', model: candidate.model, matched: thinkCheck.matched, before: String(rawOutContent || '').slice(0, 160), after: String(thinkCheck.text || '').slice(0, 160) },
+            })
+          }
           const rawText = stripTrailingPeriod(cleanGeneratedText(choiceText(out, 240), 240))
           if (isEmptyOrTooShortReply(rawText, { minChars: 2, minChinese: 2 })) {
+            if (thinkCheck.stripped) {
+              attemptThinkEmpty = true
+              winner = candidate
+              candidateText = ''
+              this.noteProviderSuccess(winner)
+              break
+            }
             const emptyErr = new Error('模型返回空内容或异常短回复，切换备用模型')
             emptyErr.aiResponse = out
             throw emptyErr
@@ -6300,10 +6824,36 @@ ${snippetsText}${pilotSparkCtx ? `\n\n${pilotSparkCtx.timelineBlock}` : ''}${rec
         }
       }
 
-      if (!winner || !out || !candidateText) return null
+      if (!winner || !out) return null
 
       const usage = extractUsage(out)
       this.costGate?.recordUsage?.({ model: winner.model, module: 'spark_task', usage, now: nowMs })
+
+      if (attemptThinkEmpty || !candidateText) {
+        if (!guardRegenerated && attempt < MAX_OPENER_ATTEMPTS) {
+          guardRegenerated = true
+          firstGuardRejection = { text: attemptThinkMatched.join(' '), reason: 'think_tag_empty_after_strip', hit: attemptThinkMatched.join(',') }
+          lastOpenerViolations = ['think_tag_empty_after_strip']
+          this.storage.addLog?.({
+            type: 'media_guard_regen_triggered',
+            message: `${contact?.name || '联系人'} 续火花思考标签剥离后为空或残片，共用再生预算重生成 1 次`,
+            detail: { name: contact?.name || '', channel: 'spark', reason: 'think_tag_empty_after_strip', hit: attemptThinkMatched.join(','), model: winner.model },
+          })
+          continue
+        }
+        guardFallbackUsed = true
+        this.storage.addLog?.({
+          type: 'anchor_guard_fallback',
+          message: `${contact?.name || '联系人'} 续火花思考标签剥离后仍为空或残片，回退普通问候兜底`,
+          detail: { name: contact?.name || '', channel: 'spark', reason: 'think_tag_empty_after_strip', model: winner.model },
+        })
+        return makeFallbackResult(winner, usage, attempt, 'think_tag_empty_after_strip', attemptThinkMatched.join(' '), ['think_tag_empty_after_strip'])
+      }
+
+      if (hasThinkingTagLeak(candidateText)) {
+        guardFallbackUsed = true
+        return makeFallbackResult(winner, usage, attempt, 'think_tag_leak_blocked', candidateText, ['think_tag_leak'])
+      }
 
       if (detectFormatLeak(candidateText).leaked || isReasoningLeak(candidateText) || hasEthicsIssue(candidateText)) {
         return null
@@ -6329,6 +6879,56 @@ ${snippetsText}${pilotSparkCtx ? `\n\n${pilotSparkCtx.timelineBlock}` : ''}${rec
           })
           candidateText = tlRes.text
         }
+      }
+
+      // v1.3.6 续火花与自动回复共用退役素材+锚点复读守卫（共用单次 regen 预算 <=1 次，不叠加；仍命中回退普通问候兜底）
+      const sparkGuardRes = checkRetiredAndAnchorGuard(candidateText, {
+        topicWarmthState: sparkTopicWarmthRaw,
+        messages: rawSparkMsgs,
+        facts: contact?.learning?.facts || [],
+        memory: contactMem,
+        now: nowMs,
+      })
+      if (sparkGuardRes.blocked) {
+        retiredGuardHit = sparkGuardRes.hit || ''
+        retiredGuardReason = sparkGuardRes.reason || ''
+        lastOpenerViolations = [`${sparkGuardRes.reason}:${sparkGuardRes.hit || ''}`]
+        if (!guardRegenerated && attempt < MAX_OPENER_ATTEMPTS) {
+          guardRegenerated = true
+          firstGuardRejection = { text: candidateText, reason: sparkGuardRes.reason, hit: sparkGuardRes.hit || '' }
+          this.storage.addLog?.({
+            type: 'media_guard_regen_triggered',
+            message: `${contact?.name || '联系人'} 续火花触发退役/锚点守卫（${sparkGuardRes.reason}:${sparkGuardRes.hit || ''}），共用再生预算重生成 1 次`,
+            detail: {
+              name: contact?.name || '',
+              channel: 'spark',
+              reason: sparkGuardRes.reason,
+              hit: sparkGuardRes.hit || '',
+              rejectedText: candidateText,
+              model: winner.model,
+            },
+          })
+          continue
+        }
+        guardFallbackUsed = true
+        const fallbackPreview = pickSparkFallbackGreeting(nowMs)
+        this.storage.addLog?.({
+          type: 'anchor_guard_fallback',
+          message: `${contact?.name || '联系人'} 续火花退役/锚点守卫再生 1 次仍命中（${sparkGuardRes.reason}:${sparkGuardRes.hit || ''}），改用普通问候兜底`,
+          detail: {
+            name: contact?.name || '',
+            channel: 'spark',
+            firstRejectedText: firstGuardRejection?.text || '',
+            firstReason: firstGuardRejection?.reason || '',
+            firstHit: firstGuardRejection?.hit || '',
+            secondRejectedText: candidateText,
+            secondReason: sparkGuardRes.reason,
+            secondHit: sparkGuardRes.hit || '',
+            fallbackText: fallbackPreview,
+            model: winner.model,
+          },
+        })
+        return makeFallbackResult(winner, usage, attempt, sparkGuardRes.reason, candidateText, lastOpenerViolations)
       }
       const zhCount = (candidateText.match(/[\u4e00-\u9fa5]/g) || []).length
       if (zhCount < 2 || [...candidateText].length > 80) {
@@ -6457,16 +7057,41 @@ ${snippetsText}${pilotSparkCtx ? `\n\n${pilotSparkCtx.timelineBlock}` : ''}${rec
       }
 
       // 记录近 7 天续火花锚点与文本台账（保守记录已采纳草稿，跨天自动持久化到 contact.learning.sparkAnchorLedger）
+      // v1.3.6：拒绝写入被退役检查命中的锚点（包括 anchorIds 为空的纯文本锚点）。
       if (contactName) {
-        const { matchedTexts, matchedIds } = extractSparkMatchedAnchors(candidateText, anchorItems)
+        const { matchedTexts: rawMatchedTexts, matchedIds: rawMatchedIds } = extractSparkMatchedAnchors(candidateText, anchorItems)
+        const rejectedLedgerAnchors = []
+        const safeAnchorTexts = rawMatchedTexts.filter((txt) => {
+          const check = isMaterialOrAnchorRetired({ id: '', text: txt }, retiredIndex)
+          if (check.retired) {
+            rejectedLedgerAnchors.push({ id: '', text: txt, reason: check.reason, hit: check.hit })
+            return false
+          }
+          return true
+        })
+        const safeAnchorIds = rawMatchedIds.filter((id) => {
+          const check = isMaterialOrAnchorRetired({ id, text: stripMaterialPrefix(id) }, retiredIndex)
+          if (check.retired) {
+            rejectedLedgerAnchors.push({ id, text: stripMaterialPrefix(id), reason: check.reason, hit: check.hit })
+            return false
+          }
+          return true
+        })
+        if (rejectedLedgerAnchors.length > 0) {
+          this.storage.addLog?.({
+            type: 'spark_anchor_ledger_rejected',
+            message: `${contact?.name || '联系人'} 续火花台账拒绝写入 ${rejectedLedgerAnchors.length} 条已退役锚点`,
+            detail: { name: contactName, channel: 'spark', rejectedAnchors: rejectedLedgerAnchors },
+          })
+        }
         const nextLedger = normalizeSparkLedger([
           ...ledger7d,
           {
             at: new Date(nowMs).toISOString(),
             ts: nowMs,
             text: candidateText,
-            anchorIds: matchedIds,
-            anchorTexts: matchedTexts,
+            anchorIds: safeAnchorIds,
+            anchorTexts: safeAnchorTexts,
           },
         ], nowMs)
         this._sparkAnchorLedgerByName.set(contactName, nextLedger)
@@ -6490,6 +7115,11 @@ ${snippetsText}${pilotSparkCtx ? `\n\n${pilotSparkCtx.timelineBlock}` : ''}${rec
         text: candidateText,
         anchors,
         openerType: openerCheck.openerType,
+        guardRegenerated,
+        guardFallbackUsed,
+        thinkTagStripped,
+        ...(thinkTagMatches.length ? { thinkTagMatches } : {}),
+        retiredAnchorsFilteredCount: retiredFilteredAnchors.length,
         model: winner.model,
         provider: winner.name,
         usage,
@@ -6531,6 +7161,11 @@ module.exports = {
   emojiSceneHint,
   buildEmojiSceneGuidance,
   cleanGeneratedText,
+  stripThinkingTags,
+  hasThinkingTagLeak,
+  buildRetiredAnchorIndex,
+  isMaterialOrAnchorRetired,
+  checkRetiredAndAnchorGuard,
   choiceText,
   extractUsage,
   failureLogDetail,
