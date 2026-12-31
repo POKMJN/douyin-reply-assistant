@@ -6,7 +6,7 @@ const path = require('node:path')
 const { createHash } = require('node:crypto')
 const { spawn } = require('node:child_process')
 const { BrowserWindow, session } = require('electron')
-const { analyzeLanguageStyle, daysSinceContact, factText, stripAiPrefix } = require('./ai-service.cjs')
+const { analyzeLanguageStyle, daysSinceContact, factText, stripAiPrefix, shanghaiDateKey } = require('./ai-service.cjs')
 const { shouldAutoReply, dailyMessageKey } = require('./conversation-engine.cjs')
 const { createProactiveEngine, recordOutcome } = require('./proactive-engine.cjs')
 const { createSparkTaskEngine, daysBetweenDateKeys } = require('./spark-task-engine.cjs')
@@ -1253,6 +1253,8 @@ class DouyinService {
     this._proactiveEngine = null
     this._sparkTaskEngine = null
     this._lastSparkTickAt = 0
+    this._sparkDedupeLoggedKeys = new Set()
+    this._factsCleanupDone = false
   }
 
   recordProactiveOutcome(outcome) {
@@ -1340,13 +1342,98 @@ class DouyinService {
     return memory ? { ...contact, memory } : contact
   }
 
+  // v1.3.7 续火花同人同日去重：判断基于已发送落盘台账 sparkSentLedger（Asia/Shanghai 日期），
+  // 重启后有效。根因：引擎只按 taskId 去重、lastSentDate 在发送后才写；发送在页面已成功但
+  // 后续抛错时 sendHistory/lastSentDate 都没落盘，下一 tick 重烧并重发同文案（测试联系人E双发）。
+  // 修法：发送前同步预留台账条目（sending），成功改 sent，抛错改 uncertain 且当日继续堵重发
+  // （页面可能已发出，宁可当日不再发也不双发）；重复任务/并发 tick/重试/补发全走同一台账。
+  sparkSentLedgerEntryToday(name, nowMs = Date.now()) {
+    const target = String(name || '').trim()
+    if (!target || !this.storage?.get) return null
+    const today = shanghaiDateKey(nowMs)
+    const ledger = this.storage.get()?.sparkSentLedger
+    return (Array.isArray(ledger) ? ledger : []).find(
+      (entry) => entry && String(entry.name || '').trim() === target && entry.date === today,
+    ) || null
+  }
+
+  _logSparkDeduped(name, nowMs, entry, via) {
+    const today = shanghaiDateKey(nowMs)
+    const key = `${name}|${today}|${via}`
+    if (this._sparkDedupeLoggedKeys.has(key)) return
+    this._sparkDedupeLoggedKeys.add(key)
+    this.log('spark_task_deduped', `续火花去重跳过 ${name}（${today} 已发送/已预留，${via}）`, {
+      name, date: today, via, status: entry?.status || '', firstSentAt: entry?.at || '',
+    })
+  }
+
+  // 同步检查+预留（无 await 间隔，并发 tick 也只有一个能预留成功）；已存在返回 null
+  reserveSparkSend(name, text, meta = {}, nowMs = Date.now()) {
+    const target = String(name || '').trim()
+    const today = shanghaiDateKey(nowMs)
+    const existing = this.sparkSentLedgerEntryToday(target, nowMs)
+    if (existing) {
+      this._logSparkDeduped(target, nowMs, existing, 'reserve')
+      return null
+    }
+    const state = this.storage.get() || {}
+    const cutoff = shanghaiDateKey(nowMs - 8 * 86400000)
+    const ledger = (Array.isArray(state.sparkSentLedger) ? state.sparkSentLedger : [])
+      .filter((entry) => entry && entry.date >= cutoff)
+    const entry = {
+      name: target, date: today, at: new Date(nowMs).toISOString(),
+      text: String(text || '').slice(0, 120), status: 'sending', taskId: meta?.taskId || '',
+    }
+    this.storage.update({ sparkSentLedger: [...ledger, entry].slice(-200) })
+    return entry
+  }
+
+  finishSparkSend(name, date, status) {
+    try {
+      const state = this.storage.get() || {}
+      const ledger = (Array.isArray(state.sparkSentLedger) ? state.sparkSentLedger : []).map(
+        (entry) => (entry && entry.name === name && entry.date === date ? { ...entry, status } : entry),
+      )
+      this.storage.update({ sparkSentLedger: ledger })
+    } catch { /* 台账状态更新失败不影响已发送事实，sending 条目仍堵当日重发 */ }
+  }
+
+  async sendSparkMessageDeduped(name, text, meta = {}, nowMs = Date.now()) {
+    const entry = this.reserveSparkSend(name, text, meta, nowMs)
+    if (!entry) {
+      const err = new Error(`续火花同日去重：${name} 今日已发送，不再重复发送`)
+      err.code = 'spark_already_sent_today'
+      throw err
+    }
+    try {
+      const result = await this.sendMessage(name, text, meta)
+      this.finishSparkSend(name, entry.date, 'sent')
+      return result
+    } catch (error) {
+      // 发送抛错时页面可能已实际发出：保留台账条目堵当日重试/补发，避免双发同文案
+      this.finishSparkSend(name, entry.date, 'uncertain')
+      this.log('spark_send_uncertain', `续火花发送结果不确定 ${name}（${error?.message || error}），当日不再重试以防双发`, {
+        name, date: entry.date, error: error?.message || String(error),
+      })
+      throw error
+    }
+  }
+
   getSparkTaskEngine() {
     if (this._sparkTaskEngine) return this._sparkTaskEngine
     this._sparkTaskEngine = createSparkTaskEngine({
       storage: this.storage,
       ai: this.ai,
-      sendMessage: (name, text, meta) => this.sendMessage(name, text, meta),
-      hasActivityToday: (name, nowMs) => this.hasActivityToday(name, nowMs),
+      sendMessage: (name, text, meta) => this.sendSparkMessageDeduped(name, text, meta, this._lastSparkTickNowMs || Date.now()),
+      hasActivityToday: (name, nowMs) => {
+        this._lastSparkTickNowMs = nowMs
+        const entry = this.sparkSentLedgerEntryToday(name, nowMs)
+        if (entry) {
+          this._logSparkDeduped(name, nowMs, entry, 'has_activity_check')
+          return true
+        }
+        return this.hasActivityToday(name, nowMs)
+      },
       getContact: (name) => this.getContactForSpark(name),
       isEmergencyStopped: () => Boolean(this.verificationActive),
       log: (type, message, detail) => this.log(type, message, detail),
@@ -4051,12 +4138,19 @@ class DouyinService {
       return defer(gate.reason || 'gate_blocked')
     }
     const learnedContact = await this.ingestIncomingMessages(contact, contact)
+    // v1.3.7：智谱期（analysisModel 为 GLM）facts/autoLearn 不入列、不落盘；autoLearn 关闭同样不入列。
+    // 依据模型配置判定，hydrogen 恢复后自动恢复；跳过日志由 ai 侧按人/日去重记录。
+    const memorySkip = this.ai?.memoryMiningSkipReason ? this.ai.memoryMiningSkipReason() : { skipped: false }
+    const autoLearnOn = settings.autoLearnContacts !== false
+    if (memorySkip.skipped && this.ai?._logMemorySkipOnce) {
+      this.ai._logMemorySkipOnce(learnedContact?.name || contact.name, memorySkip.reason, { channel: 'auto_learn_candidate' })
+    }
     // 长期记忆候选：今天尚未提炼的联系人才入列（每天最多一次）
-    if (settings.longTermMemory !== false && this.ai?.mineFacts && learnedContact?.learning?.factsUpdatedAt !== today) {
+    if (!memorySkip.skipped && autoLearnOn && settings.longTermMemory !== false && this.ai?.mineFacts && learnedContact?.learning?.factsUpdatedAt !== today) {
       factCandidates.push(learnedContact)
     }
     // 话题状态候选：最近一次话题记录早于 2 小时才入列
-    if (this.ai?.summarizeRecentTopic) {
+    if (!memorySkip.skipped && this.ai?.summarizeRecentTopic) {
       const topicLog = Array.isArray(learnedContact?.learning?.topicLog) ? learnedContact.learning.topicLog : []
       const lastTopicAt = topicLog.length ? new Date(topicLog.at(-1).at).getTime() : 0
       if (!Number.isFinite(lastTopicAt) || Date.now() - lastTopicAt >= 2 * 60 * 60 * 1000) {
@@ -4294,6 +4388,13 @@ class DouyinService {
 
   async runAutomation() {
     if (this.polling) return
+    // v1.3.7：存量垃圾 facts 幂等迁移（每进程一次；无垃圾时零写入，清理前完整备份）
+    if (!this._factsCleanupDone) {
+      this._factsCleanupDone = true
+      try { this.ai?.migrateGarbageFacts?.() } catch (error) {
+        this.log('facts_cleanup_error', `存量垃圾 facts 迁移异常（已隔离不影响主循环）：${error?.message || error}`, { error: error?.message || String(error) })
+      }
+    }
     const currentDateKey = localDateKey()
     if (this._lastKnownDateKey !== currentDateKey) {
       this._lastKnownDateKey = currentDateKey
@@ -4412,7 +4513,7 @@ class DouyinService {
         if (!candidate?.name) continue
         try {
           const learned = await this.ai.mineFacts({ name: candidate.name, messages: candidate.learning?.messages, existing: candidate.learning?.facts })
-          if (learned?.ok && Array.isArray(learned.facts)) {
+          if (learned?.ok && !learned.skipped && Array.isArray(learned.facts)) {
             const latestState = this.storage.get()
             const latestContacts = [...(latestState.contacts || [])]
             const idx = latestContacts.findIndex((item) => item.name === candidate.name)
@@ -4429,7 +4530,7 @@ class DouyinService {
         if (!candidate?.name) continue
         try {
           const learned = await this.ai.summarizeRecentTopic({ name: candidate.name, messages: candidate.learning?.messages, existing: candidate.learning?.topicLog })
-          if (learned?.ok && Array.isArray(learned.topics)) {
+          if (learned?.ok && !learned.skipped && Array.isArray(learned.topics)) {
             const latestState = this.storage.get()
             const latestContacts = [...(latestState.contacts || [])]
             const idx = latestContacts.findIndex((item) => item.name === candidate.name)

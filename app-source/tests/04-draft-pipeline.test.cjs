@@ -360,6 +360,7 @@ test('今日播报：天气/祝福提醒语每天重复不算复读（记得带�
     weather: '今天 19~24°C，小雨，降雨概率约 60%，出门记得带伞',
     hotTopic: '【热点】某地举办丰收节',
     retryDelayMs: 1,
+    now: new Date('2026-12-31T08:00:00+08:00').getTime(), // v1.3.7 时段守卫：晨间文案须在晨间生成
   })
   assert.ok(result.text.includes('带伞'), '播报内容正常生成')
 })
@@ -379,7 +380,7 @@ test('今日播报：祝福尾句/温度数字不参与复读判定（200 遍实
   const storage = createMemoryStorage({ providers: [PROVIDER], contacts: [contact] })
   const transport = async () => ({ choices: [{ message: { content: '阿甲下午好，周日这23到30度，太阳还是有点烈，出门记得抹点防晒。刚看到说珠三角常住人口破八千万了，是真能装人。愿你下午轻松自在~' } }] })
   const ai = new AiService(storage, { transport })
-  const result = await ai.draftSparkMessage({ contact, task: {}, weather: '今天 23~30°C，多云', hotTopic: '【热点】珠三角常住人口突破八千万', retryDelayMs: 1 })
+  const result = await ai.draftSparkMessage({ contact, task: {}, weather: '今天 23~30°C，多云', hotTopic: '【热点】珠三角常住人口突破八千万', retryDelayMs: 1, now: new Date('2026-12-31T15:00:00+08:00').getTime() }) // v1.3.7 时段守卫：下午文案须在下午生成
   assert.ok(result.text.includes('防晒'), '同骨架不同提醒词的播报应正常生成')
 })
 
@@ -527,7 +528,7 @@ test('今日播报截断自愈：首轮模型吐出半句时触发重写，写�
     return { choices: [{ message: { content: '测试联系人E早上好！今天周日降到20来度还飘小雨，出门记得带把伞，今天也要照顾好自己呀~' }, finish_reason: 'stop' }] }
   }
   const ai = new AiService(storage, { transport })
-  const result = await ai.draftSparkMessage({ contact, task: {}, weather: '今天20度小雨', retryDelayMs: 1 })
+  const result = await ai.draftSparkMessage({ contact, task: {}, weather: '今天20度小雨', retryDelayMs: 1, now: new Date('2026-12-31T08:00:00+08:00').getTime() }) // v1.3.7 时段守卫：晨间文案须在晨间生成
   assert.equal(callCount, 2, '首轮半截话必须触发重试')
   assert.ok(result.text.includes('照顾好自己'), `重试后应输出完整祝福：${result.text}`)
   assert.ok(!result.text.endsWith('还下着小'), '绝不发出半截残句')
@@ -554,7 +555,7 @@ test('双消息防幻觉：打招呼类消息（[嗨]）即使配置了100%双�
     onCall: (record) => calls.push(record),
   })
   storage.update({ settings: { twoMessageChance: 1.0 } })
-  const result = await ai.draft({ contact: storage.get().contacts[0], incoming: '[嗨]' })
+  const result = await ai.draft({ contact: storage.get().contacts[0], incoming: '[嗨]', now: new Date('2026-12-31T08:00:00+08:00').getTime() }) // v1.3.7 时段守卫：晨间文案须在晨间生成
   assert.equal(result.ok, true)
   assert.equal(result.text, '嗨呀，早呀')
   assert.equal(result.text2, '', '打招呼消息严禁追发第二条，text2必须为空')

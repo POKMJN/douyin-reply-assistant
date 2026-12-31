@@ -658,7 +658,7 @@ test('13. 交付 E 静态与动态：晨间播报彻底封死且[续火花]走�
       throw new Error('SPARK_SENTINEL_CALLED')
     }
 
-    const reply = await ai.draft({ contact: george, incoming: '[续火花]' })
+    const reply = await ai.draft({ contact: george, incoming: '[续火花]', now: new Date('2026-12-31T08:00:00+08:00').getTime() }) // v1.3.7 时段守卫：晨间文案须在晨间生成
     assert.equal(reply.ok, true)
     assert.equal(reply.skipped, undefined)
     assert.equal(reply.text, '早呀，今天这火花也稳稳接住了')

@@ -29,7 +29,9 @@ function makeTempDir() {
 function makeZhipuProviders() {
   return [
     { name: 'zhipu-glm-4.7-flash', model: 'glm-4.7-flash', baseUrl: 'https://open.bigmodel.cn/api/paas/v4' },
-    { name: 'zhipu-glm-4.6v-flash', model: 'glm-4.6v-flash', baseUrl: 'https://open.bigmodel.cn/api/paas/v4' },
+    // v1.3.7 语义对齐：4.6v 是视觉模型须带 vision 能力标记，否则 analyzeMediaFrames 永不调用它，
+    // 关思考注入的媒体路径覆盖名存实亡（此前靠续火花重试凑够调用数，智谱期记忆不落盘后不再重试）
+    { name: 'zhipu-glm-4.6v-flash', model: 'glm-4.6v-flash', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', capabilities: ['vision'] },
     { name: 'gemini-4-hydrogen', model: 'gemini-4-hydrogen', baseUrl: 'https://example.com/v1' },
     { name: 'gemini-3.8-flash', model: 'gemini-3.8-flash', baseUrl: 'https://example.com/v1' },
   ]

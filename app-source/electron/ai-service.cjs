@@ -1738,12 +1738,255 @@ ${ownerMsgsText}
 </output_format>`
 }
 
-function pickSparkFallbackGreeting(nowMs = Date.now()) {
-  const hour = new Date(Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now()).getHours()
-  if (hour >= 5 && hour < 11) return '早呀，今天顺顺当当的，忙归忙别太累着'
-  if (hour >= 11 && hour < 14) return '中午好呀，忙完这阵好好歇一会儿'
-  if (hour >= 14 && hour < 19) return '下午好呀，忙归忙多喝点水歇歇'
-  return '晚上好呀，忙了一天早点歇着别熬太晚'
+// ---- v1.3.7 兜底问候轮换 + 时段感知 + 时间错位守卫（Asia/Shanghai 口径）----
+const SHANGHAI_TZ = 'Asia/Shanghai'
+const _shanghaiFmt = new Intl.DateTimeFormat('en-CA', {
+  timeZone: SHANGHAI_TZ, year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+})
+function shanghaiParts(nowMs = Date.now()) {
+  const ms = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now()
+  const parts = {}
+  for (const p of _shanghaiFmt.formatToParts(new Date(ms))) parts[p.type] = p.value
+  const hour = Number(parts.hour) % 24
+  return {
+    dateKey: `${parts.year}-${parts.month}-${parts.day}`,
+    hour,
+    minute: Number(parts.minute) || 0,
+  }
+}
+function shanghaiDateKey(nowMs = Date.now()) { return shanghaiParts(nowMs).dateKey }
+function greetingPeriodOfHour(hour) {
+  if (hour >= 5 && hour < 11) return 'morning'
+  if (hour >= 11 && hour < 14) return 'noon'
+  if (hour >= 14 && hour < 19) return 'afternoon'
+  if (hour >= 19 && hour < 23) return 'evening'
+  return 'lateNight'
+}
+function greetingPeriod(nowMs = Date.now()) { return greetingPeriodOfHour(shanghaiParts(nowMs).hour) }
+
+const FALLBACK_GREETING_POOLS = {
+  morning: [
+    '早呀，今天顺顺当当的，忙归忙别太累着',
+    '早上好呀，先把早饭吃踏实再忙',
+    '早啊，今天节奏慢慢来不着急',
+    '早呀，昨晚睡得还行不',
+    '早上好，今天有啥安排呀',
+    '早呀，出门前别落东西哈',
+  ],
+  noon: [
+    '中午好呀，忙完这阵好好歇一会儿',
+    '中午好，饭吃上了没呀',
+    '午间歇口气，下午才有劲儿',
+    '中午好呀，上午忙得咋样',
+    '吃完饭眯一会儿不，下午接着忙',
+    '中午好，别光忙忘了吃饭哈',
+  ],
+  afternoon: [
+    '下午好呀，忙归忙多喝点水歇歇',
+    '下午好，今天过得还顺不',
+    '下午啦，起来活动活动肩膀',
+    '下午好呀，手头的事忙完没',
+    '这会儿歇口气，晚上有啥安排',
+    '下午好，别一直盯着屏幕哈',
+  ],
+  evening: [
+    '晚上好呀，忙了一天早点歇着别熬太晚',
+    '晚上好，晚饭吃得咋样呀',
+    '晚上啦，今天辛苦了歇歇吧',
+    '晚上好呀，这会儿在干嘛呢',
+    '忙完了就放松放松，别绷太紧',
+    '晚上好，今天有啥开心的事没',
+  ],
+  lateNight: [
+    '这么晚还没睡呀，早点歇着吧',
+    '夜里啦，别熬太晚哈',
+    '还没休息呢，明天还得早起不',
+    '晚安啦，今天就先到这儿吧',
+    '深夜了，放下手机睡吧',
+    '熬夜伤身，早点睡呀',
+  ],
+}
+
+function hashStringKey(key) {
+  let hash = 0
+  const s = String(key || '')
+  for (let i = 0; i < s.length; i += 1) hash = Math.imul(hash ^ s.charCodeAt(i), 16777619) >>> 0
+  return hash
+}
+
+// 纯函数轮换：同联系人按日期换句（hash 起点随日期变），excludeTexts 内的句子跳过
+// （同批已用句 / 本人上一句兜底 / 近期已发句），保证同批不同人不同句、同一人连续多日不同句。
+function pickRotatingFallbackGreeting({ now = Date.now(), contactName = '', excludeTexts = [] } = {}) {
+  const nowMs = Number.isFinite(Number(now)) ? Number(now) : Date.now()
+  const { dateKey, hour } = shanghaiParts(nowMs)
+  const period = greetingPeriodOfHour(hour)
+  const pool = FALLBACK_GREETING_POOLS[period]
+  const excluded = new Set((Array.isArray(excludeTexts) ? excludeTexts : []).map((t) => String(t || '').trim()).filter(Boolean))
+  const start = hashStringKey(`${dateKey}|${period}|${String(contactName || '').trim()}`) % pool.length
+  for (let i = 0; i < pool.length; i += 1) {
+    const candidate = pool[(start + i) % pool.length]
+    if (!excluded.has(candidate)) return candidate
+  }
+  return pool[start]
+}
+
+function pickSparkFallbackGreeting(nowMs = Date.now(), contactName = '', excludeTexts = []) {
+  return pickRotatingFallbackGreeting({ now: nowMs, contactName, excludeTexts })
+}
+
+// 时段矛盾问候守卫：生成文本里的问候词与当前上海时段矛盾即拦截（中午/晚上绝无「早呀」）。
+const GREETING_TIME_WORDS = [
+  { re: /(?:早呀|早啊|早上好|早安|清晨好)/, label: '早间问候', allowed: (h) => h >= 5 && h < 11 },
+  { re: /上午好/, label: '上午好', allowed: (h) => h >= 5 && h < 12 },
+  { re: /中午好/, label: '中午好', allowed: (h) => h >= 11 && h < 15 },
+  { re: /下午好/, label: '下午好', allowed: (h) => h >= 12 && h < 19 },
+  { re: /晚上好/, label: '晚上好', allowed: (h) => h >= 18 && h < 24 },
+  { re: /晚安/, label: '晚安', allowed: (h) => h >= 21 || h < 5 },
+]
+function checkTimeOfDayGreeting(text, nowMs = Date.now()) {
+  const clean = stripAiPrefix(String(text || '')).trim()
+  if (!clean) return { blocked: false, reason: '', hit: '', period: greetingPeriod(nowMs) }
+  const { hour } = shanghaiParts(nowMs)
+  const period = greetingPeriodOfHour(hour)
+  for (const word of GREETING_TIME_WORDS) {
+    const m = clean.match(word.re)
+    if (m && !word.allowed(hour)) {
+      return { blocked: true, reason: 'time_of_day_mismatch', hit: m[0], label: word.label, period, hour }
+    }
+  }
+  // 句首裸「早」问候（早，/早！/周一早呀 已被上表覆盖裸早）
+  if (/^早[，,！!。.\s~～]/.test(clean) && !(hour >= 5 && hour < 11)) {
+    return { blocked: true, reason: 'time_of_day_mismatch', hit: '早', label: '早间问候', period, hour }
+  }
+  return { blocked: false, reason: '', hit: '', period, hour }
+}
+
+// ---- v1.3.7 时间错位守卫：带明确日期的旧事件被说成「今天/刚」或当新事祝贺 ----
+// 事件词表：优先复用 topic-warmth 的事件槽位关键词，再补常见一次性事件。
+const STALE_EVENT_KEYWORDS = [
+  ...EVENT_SLOT_PATTERNS.map((x) => x.keyword),
+  '面试', '考试', '搬家', '出院', '手术', '辞职', '毕业', '结婚', '生日', '入职', '体检',
+].filter((v, i, a) => v && a.indexOf(v) === i)
+
+function parseExplicitDateKey(text, refDateKey) {
+  const s = String(text || '')
+  const full = s.match(/(20\d{2})[-/年](\d{1,2})[-/月](\d{1,2})日?/)
+  if (full) return `${full[1]}-${String(full[2]).padStart(2, '0')}-${String(full[3]).padStart(2, '0')}`
+  const md = s.match(/(?:^|[^\d])(\d{1,2})月(\d{1,2})日/)
+  if (md) {
+    const refYear = Number(String(refDateKey || '').slice(0, 4)) || new Date().getFullYear()
+    let key = `${refYear}-${String(md[1]).padStart(2, '0')}-${String(md[2]).padStart(2, '0')}`
+    // 12月事件在1月提及：归到上一年
+    if (refDateKey && key > refDateKey && Number(md[1]) >= 10 && Number(String(refDateKey).slice(5, 7)) <= 2) {
+      key = `${refYear - 1}-${key.slice(5)}`
+    }
+    return key
+  }
+  return ''
+}
+function shiftDateKey(dateKey, deltaDays) {
+  const m = String(dateKey || '').match(/^(\d{4})-(\d{2})-(\d{2})$/)
+  if (!m) return ''
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + deltaDays))
+  return d.toISOString().slice(0, 10)
+}
+function dateKeyDiffDays(fromKey, toKey) {
+  const a = Date.parse(`${fromKey}T00:00:00Z`)
+  const b = Date.parse(`${toKey}T00:00:00Z`)
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return null
+  return Math.round((b - a) / 86400000)
+}
+
+// 从消息/facts/topicLog/memory 里找事件的带日期证据，返回该事件最近一次的事件日期。
+function findEventDateEvidence(keyword, { messages = [], facts = [], topicLog = [], memory = null, nowMs = Date.now() } = {}) {
+  const todayKey = shanghaiDateKey(nowMs)
+  const candidates = []
+  const pushCandidate = (dateKey, sourceText) => {
+    if (dateKey && dateKey <= todayKey) candidates.push({ dateKey, sourceText: String(sourceText || '').slice(0, 80) })
+  }
+  for (const m of (Array.isArray(messages) ? messages : [])) {
+    const text = String(m?.text || '')
+    if (!text.includes(keyword)) continue
+    const msgKey = m?.at ? shanghaiDateKey(new Date(m.at).getTime()) : ''
+    const explicit = parseExplicitDateKey(text, msgKey || todayKey)
+    if (explicit) { pushCandidate(explicit, text); continue }
+    if (!msgKey) continue
+    if (/明天|明日/.test(text)) pushCandidate(shiftDateKey(msgKey, 1), text)
+    else if (/昨天|昨日/.test(text)) pushCandidate(shiftDateKey(msgKey, -1), text)
+    else pushCandidate(msgKey, text)
+  }
+  const factLists = [
+    ...(Array.isArray(facts) ? facts : []),
+    ...(Array.isArray(topicLog) ? topicLog : []),
+    ...(Array.isArray(memory?.facts) ? memory.facts : []),
+    ...(Array.isArray(memory?.mentionedEvents) ? memory.mentionedEvents : []),
+    ...(Array.isArray(memory?.unfinishedTopics) ? memory.unfinishedTopics : []),
+  ]
+  for (const f of factLists) {
+    const text = factText(f)
+    if (!text || !text.includes(keyword)) continue
+    const atKey = f?.at ? shanghaiDateKey(new Date(f.at).getTime()) : ''
+    const explicit = parseExplicitDateKey(text, atKey || todayKey)
+    if (explicit) pushCandidate(explicit, text)
+    else if (atKey) pushCandidate(atKey, text)
+  }
+  if (!candidates.length) return null
+  candidates.sort((a, b) => (a.dateKey < b.dateKey ? 1 : -1))
+  return candidates[0]
+}
+
+function checkStaleEventAsToday(text, { messages = [], facts = [], topicLog = [], memory = null, now = Date.now() } = {}) {
+  const clean = stripAiPrefix(String(text || '')).trim()
+  const nowMs = Number.isFinite(Number(now)) ? Number(now) : Date.now()
+  if (!clean) return { blocked: false, reason: '', hit: '', event: '', eventDate: '' }
+  const todayKey = shanghaiDateKey(nowMs)
+  for (const keyword of STALE_EVENT_KEYWORDS) {
+    if (!clean.includes(keyword)) continue
+    // 回顾式表达不算把旧事当新事：入职后/入职以来/入职都这么久了/上次入职
+    if (new RegExp(`${keyword}(?:后|以来|都|这么久|那会儿|那时候)`).test(clean)) continue
+    if (new RegExp(`(?:上次|之前|以前|那次|当时)[^，。！？]{0,6}${keyword}`).test(clean)) continue
+    const presentsAsToday = new RegExp(`(?:今天|今儿|刚刚|刚才|刚)[^，。！？]{0,8}${keyword}|${keyword}[^，。！？]{0,8}(?:今天|今儿)`).test(clean)
+    const congratsAsNew = new RegExp(`${keyword}[^，。！？]{0,8}(?:顺顺利利|顺利吧|恭喜|祝[^，。！？]{0,6}顺利)|(?:恭喜|祝)[^，。！？]{0,8}${keyword}`).test(clean)
+    if (!presentsAsToday && !congratsAsNew) continue
+    const evidence = findEventDateEvidence(keyword, { messages, facts, topicLog, memory, nowMs })
+    if (!evidence) continue
+    const ageDays = dateKeyDiffDays(evidence.dateKey, todayKey)
+    if (ageDays === null) continue
+    // 真今天/昨天的事不拦；>1 天前还说成今天/刚/当新事祝贺才拦
+    if (ageDays <= 1) continue
+    return {
+      blocked: true,
+      reason: 'stale_event_as_today',
+      hit: keyword,
+      event: keyword,
+      eventDate: evidence.dateKey,
+      ageDays,
+      presentsAsToday,
+      congratsAsNew,
+      snippet: clean.slice(0, 80),
+      evidenceText: evidence.sourceText,
+    }
+  }
+  return { blocked: false, reason: '', hit: '', event: '', eventDate: '' }
+}
+
+// 合并守卫：时段矛盾 + 时间错位（自动回复/续火花/草稿/第二账号共用）
+function checkV137TextGuards(text, { messages = [], facts = [], topicLog = [], memory = null, now = Date.now() } = {}) {
+  const nowMs = Number.isFinite(Number(now)) ? Number(now) : Date.now()
+  const tod = checkTimeOfDayGreeting(text, nowMs)
+  if (tod.blocked) return { ...tod, event: '', eventDate: '', snippet: String(text || '').slice(0, 80) }
+  const stale = checkStaleEventAsToday(text, { messages, facts, topicLog, memory, now: nowMs })
+  if (stale.blocked) return stale
+  return { blocked: false, reason: '', hit: '', event: '', eventDate: '' }
+}
+
+// ---- v1.3.7 锚点新鲜度：>14 天 topicLog/话题锚点不入续火花锚点池 ----
+const SPARK_ANCHOR_MAX_AGE_DAYS = 14
+function isFreshAnchorAt(at, nowMs = Date.now(), maxAgeDays = SPARK_ANCHOR_MAX_AGE_DAYS) {
+  const ts = at ? new Date(at).getTime() : NaN
+  if (!Number.isFinite(ts)) return false
+  return nowMs - ts <= maxAgeDays * 86400000
 }
 
 // ---- v1.3.3 元数据-only 视频判定与内容断言拦截 ----
@@ -2635,6 +2878,156 @@ function cleanContactsFacts(contacts = [], options = {}) {
   }
 }
 
+// ---- v1.3.7 智谱期记忆写入跳过 + 存量垃圾 facts 迁移 ----
+// 口径：analysisModel 为 GLM，或本轮生成实际走 GLM 时，facts 每日重写 / autoLearn 落盘 /
+// memory_delta 一律不落盘（只记可审计日志）。依据模型配置与实际路由判定，不写死日期/手动开关；
+// hydrogen/flash 恢复后自动恢复。根因见交付报告：excludeGlm 后 V-API 403 时旧代码仍 return ok
+// 并重盖时间戳，automation 照写 factsUpdatedAt，造成逐日假刷新。
+function isGlmModelName(model) { return /^glm-/i.test(String(model || '').trim()) }
+function analysisModelOf(config, pricing) {
+  return String(config?.settings?.analysisModel || pricing?.roles?.analysis || 'gemini-3.8-flash').trim()
+}
+function memoryMiningSkip(config, pricing, generatedModel = '') {
+  const analysisModel = analysisModelOf(config, pricing)
+  if (isGlmModelName(analysisModel)) return { skipped: true, reason: 'analysis_model_glm', analysisModel }
+  if (generatedModel && isGlmModelName(generatedModel)) return { skipped: true, reason: 'generated_model_glm', analysisModel }
+  return { skipped: false, reason: '', analysisModel }
+}
+
+const FACT_PROMPT_RESIDUE_RE = /(?:兴趣、近期规划|称呼、工作|工作\/学业|家庭、身体|长期记住|只提炼|提炼值得|source_quote|memory_delta|need_or_intent|极短的中文短语|明确提及的事实|对方亲口确认|已记住的事实|以下是提炼|output_format|滑窗内对方原话|(?:兴趣|喜好|规划|习惯|住所|城市|家庭|健康|学业|身体)(?:、|\/)(?:兴趣|喜好|规划|习惯|住所|城市|家庭|健康|学业|身体))/
+const FACT_CATEGORY_PREFIX_RE = /^(?:memory_fact|learning_fact|profile_background|media_card|topic_log|fact|event|pref)[:：]\s*/i
+const FACT_EVALUATIVE_RE = /(?:厉害|出色|优秀|甜蜜|麻烦|难忘|美好|温馨|浪漫|很棒|真棒|挺棒)/
+const FACT_VAGUE_EXPERIENCE_RE = /(?:有过[^，。]{2,16}(?:经历|经验)|[^，。]{2,12}的记忆|曾经[^，。]{2,16}过)/
+const FACT_GENERALIZED_PREFERENCE_RE = /(?:喜欢|偏爱|爱看|爱吃|爱玩|爱听|感兴趣|有兴趣)[^，。《]{0,10}(?:内容|东西|视频|音乐|美食|运动|游戏|电影|电视剧|综艺|动漫|小说|旅游|旅行|聊天|分享|有趣|好玩|好看|好吃)/
+const FACT_VAGUE_STATE_RE = /(?:也是|是一种|也算)状态|状态(?:不好|一般|还行)$|心情(?:不好|一般)$/
+
+// 返回 { action: 'keep'|'delete'|'quarantine', reason }
+// delete = 明确垃圾（提示词残留 / 未提及类 / 既有污染分类）；
+// quarantine = 无 source_quote 的疑似编造（泛化偏好/评价式总结/模糊经历），隔离出注入块与素材池。
+function classifyFactForCleanup(item) {
+  const text = factText(item)
+  if (!text) return { action: 'delete', reason: 'empty' }
+  const stripped = text.replace(FACT_CATEGORY_PREFIX_RE, '').trim()
+  if (FACT_PROMPT_RESIDUE_RE.test(text) || FACT_PROMPT_RESIDUE_RE.test(stripped)) {
+    return { action: 'delete', reason: 'prompt_residue' }
+  }
+  const pollution = classifyFactPollution(stripped)
+  if (pollution.polluted) return { action: 'delete', reason: pollution.category || pollution.reason || 'polluted' }
+  const hasQuote = Boolean(item && typeof item === 'object' && String(item.source_quote || '').trim().length >= 2)
+  if (hasQuote) return { action: 'keep', reason: '' }
+  if (FACT_EVALUATIVE_RE.test(stripped)) return { action: 'quarantine', reason: 'evaluative_without_quote' }
+  if (FACT_VAGUE_EXPERIENCE_RE.test(stripped)) return { action: 'quarantine', reason: 'vague_experience_without_quote' }
+  if (FACT_GENERALIZED_PREFERENCE_RE.test(stripped) && !/《[^》]+》/.test(stripped)) {
+    return { action: 'quarantine', reason: 'generalized_preference_without_quote' }
+  }
+  if (FACT_VAGUE_STATE_RE.test(stripped)) return { action: 'quarantine', reason: 'vague_state_without_quote' }
+  // 注：不采用 classifySuspectFact 的 very_short 判据——「住在成都」类短具体事实不得误隔离
+  if (/^\d{4,6}$/.test(stripped)) return { action: 'quarantine', reason: 'bare_number_without_quote' }
+  if (/^(?:只回|在进行|提到|关注|用过|看过|发过|玩过|去过)/.test(stripped)) {
+    return { action: 'quarantine', reason: 'ambiguous_or_unquoted_statement' }
+  }
+  return { action: 'keep', reason: '' }
+}
+
+function factVariantKey(text) {
+  return String(text || '')
+    .replace(FACT_CATEGORY_PREFIX_RE, '')
+    .replace(/犯困/g, '困')
+    .replace(/(?:一种|一个)/g, '')
+    .replace(/[的了也，。！？!?、；;：:\s~～…·]+/g, '')
+    .trim()
+}
+
+// 单个 facts 列表清理：先合并变体冗余，再分类删除/隔离。保留条目原样返回（不改写）。
+function cleanFactListV137(list = []) {
+  const items = Array.isArray(list) ? list : []
+  const removed = []
+  // 变体合并：规范化键相同或既有近重复判定命中时只留信息量最高一条
+  const clusters = []
+  for (const item of items) {
+    const text = factText(item)
+    const key = factVariantKey(text)
+    let cluster = clusters.find((c) => c.some((existing) => {
+      const eText = factText(existing)
+      if (key && key.length >= 2 && factVariantKey(eText) === key) return true
+      return areFactsNearDuplicate(eText, text)
+    }))
+    if (!cluster) { cluster = []; clusters.push(cluster) }
+    cluster.push(item)
+  }
+  const kept = []
+  for (const cluster of clusters) {
+    let winner = cluster[0]
+    let best = scoreFactSpecificity(winner)
+    for (const item of cluster.slice(1)) {
+      const s = scoreFactSpecificity(item)
+      if (s > best) { best = s; winner = item }
+    }
+    for (const item of cluster) {
+      if (item !== winner) removed.push({ item, action: 'merge', reason: 'variant_duplicate', keptText: factText(winner) })
+    }
+    const cls = classifyFactForCleanup(winner)
+    if (cls.action === 'keep') kept.push(winner)
+    else removed.push({ item: winner, action: cls.action, reason: cls.reason })
+  }
+  return { kept, removed }
+}
+
+// 纯函数迁移计划：输入 contacts（含 learning/memory）与 contact-memory 文件对象 map，
+// 输出清理后 contacts/memory 与被清条目清单。幂等：对输出再跑一遍 removed 为空。
+function planFactsCleanup(contacts = [], memoryByName = {}, { now = Date.now() } = {}) {
+  const removed = []
+  const perContact = {}
+  const cleanedMemoryByName = {}
+  const noteRemoved = (name, source, entry) => {
+    removed.push({ contact: name, source, action: entry.action, reason: entry.reason, item: entry.item, ...(entry.keptText ? { keptText: entry.keptText } : {}) })
+    perContact[name] = perContact[name] || { deleted: 0, quarantined: 0, merged: 0 }
+    if (entry.action === 'delete') perContact[name].deleted += 1
+    else if (entry.action === 'quarantine') perContact[name].quarantined += 1
+    else if (entry.action === 'merge') perContact[name].merged += 1
+  }
+  const cleanedContacts = (Array.isArray(contacts) ? contacts : []).map((contact) => {
+    if (!contact || typeof contact !== 'object' || !contact.name) return contact
+    const name = contact.name
+    const next = structuredClone(contact)
+    const quarantine = Array.isArray(next.learning?.factsQuarantine) ? [...next.learning.factsQuarantine] : []
+    const addQuarantine = (source, entry) => {
+      const text = factText(entry.item)
+      if (!quarantine.some((q) => q && q.source === source && factText(q.item) === text)) {
+        quarantine.push({ item: entry.item, source, reason: entry.reason, quarantinedAt: new Date(now).toISOString() })
+      }
+    }
+    const cleanInto = (holder, field, source) => {
+      if (!holder || !Array.isArray(holder[field])) return
+      const { kept, removed: listRemoved } = cleanFactListV137(holder[field])
+      holder[field] = kept
+      for (const entry of listRemoved) {
+        noteRemoved(name, source, entry)
+        if (entry.action === 'quarantine') addQuarantine(source, entry)
+      }
+    }
+    if (next.learning) cleanInto(next.learning, 'facts', 'learning.facts')
+    if (next.memory && typeof next.memory === 'object') {
+      cleanInto(next.memory, 'facts', 'memory.facts')
+      cleanInto(next.memory, 'mentionedEvents', 'memory.mentionedEvents')
+      cleanInto(next.memory, 'preferences', 'memory.preferences')
+    }
+    const memFile = memoryByName ? memoryByName[name] : null
+    if (memFile && typeof memFile === 'object') {
+      const cleanedMem = structuredClone(memFile)
+      cleanInto(cleanedMem, 'facts', 'contactMemory.facts')
+      cleanInto(cleanedMem, 'mentionedEvents', 'contactMemory.mentionedEvents')
+      cleanInto(cleanedMem, 'preferences', 'contactMemory.preferences')
+      cleanedMemoryByName[name] = cleanedMem
+    }
+    if (quarantine.length) {
+      next.learning = { ...(next.learning || {}), factsQuarantine: quarantine }
+    }
+    return next
+  })
+  return { contacts: cleanedContacts, memoryByName: cleanedMemoryByName, removed, perContact }
+}
+
 // ---- v1.3.3 续火花前提溯源、语气收紧与跨天防重复 ----
 const SPARK_CORE_STOP_WORDS = new Set([
   '你', '我', '他', '她', '的', '了', '吗', '呢', '吧', '啊', '呀', '哦', '哈', '嘛', '么', '啦', '不',
@@ -3011,6 +3404,114 @@ class AiService {
     this._sparkAnchorLedgerByName = new Map()
     this._mediaNoSignalLedgerByName = new Map()
     this._mediaReplyHistoryByName = new Map()
+    this._memorySkipLoggedKeys = new Set()
+  }
+
+  // v1.3.7：智谱期记忆写入跳过判定（analysisModel 为 GLM 或生成实际走 GLM）
+  memoryMiningSkipReason(generatedModel = '') {
+    return memoryMiningSkip(this.storage?.get?.() || {}, this.pricing, generatedModel)
+  }
+
+  _logMemorySkipOnce(name, reason, detail = {}) {
+    const key = `${name || ''}|${shanghaiDateKey()}|${reason}`
+    if (this._memorySkipLoggedKeys.has(key)) return false
+    this._memorySkipLoggedKeys.add(key)
+    this.storage?.addLog?.({
+      type: 'ai_memory_mining_skipped_glm',
+      message: `${name || '联系人'} 智谱期跳过记忆写入（${reason}），facts/autoLearn/memory_delta 不落盘`,
+      detail: { name: name || '', reason, ...detail },
+    })
+    return true
+  }
+
+  // v1.3.7：轮换兜底问候（时段句池 + 同批不同句 + 同一人连续多日不同句，台账落盘跨重启）
+  pickRotatingFallback(contactName = '', nowMs = Date.now(), { excludeTexts = [] } = {}) {
+    const name = String(contactName || '').trim()
+    const { dateKey, hour } = shanghaiParts(nowMs)
+    const period = greetingPeriodOfHour(hour)
+    let ledger = []
+    try {
+      const state = this.storage?.get?.() || {}
+      ledger = Array.isArray(state.fallbackGreetingLedger) ? state.fallbackGreetingLedger : []
+    } catch { ledger = [] }
+    const excluded = [...(Array.isArray(excludeTexts) ? excludeTexts : [])]
+    for (const entry of ledger) {
+      if (!entry || !entry.text) continue
+      if (entry.date === dateKey && entry.period === period && String(entry.name || '') !== name) excluded.push(entry.text)
+    }
+    const ownLast = [...ledger].reverse().find((entry) => entry && String(entry.name || '') === name && entry.text)
+    if (ownLast) excluded.push(ownLast.text)
+    const text = pickRotatingFallbackGreeting({ now: nowMs, contactName: name, excludeTexts: excluded })
+    try {
+      const nextLedger = [...ledger, { name, date: dateKey, period, text, at: new Date(nowMs).toISOString() }].slice(-200)
+      this.storage?.update?.({ fallbackGreetingLedger: nextLedger })
+    } catch { /* 台账写失败不阻塞兜底本身 */ }
+    return text
+  }
+
+  // v1.3.7：存量垃圾 facts 幂等迁移。清理前完整备份被清条目到数据目录带时间戳 JSON，
+  // 备份失败则中止（不删任何条目）；疑似编造隔离到 learning.factsQuarantine（出注入块与素材池）。
+  migrateGarbageFacts({ now = Date.now(), backupDir = '' } = {}) {
+    const state = this.storage?.get?.() || {}
+    const contacts = Array.isArray(state.contacts) ? state.contacts : []
+    const memoryByName = {}
+    for (const contact of contacts) {
+      if (!contact?.name) continue
+      try { memoryByName[contact.name] = this.memory.read(contact, { now }) } catch { /* 读不到按无文件处理 */ }
+    }
+    const plan = planFactsCleanup(contacts, memoryByName, { now })
+    if (!plan.removed.length) {
+      return { ok: true, removed: 0, perContact: {}, backupFile: '' }
+    }
+    const path = require('node:path')
+    const dir = backupDir
+      || (this.storage?.filePath ? path.dirname(path.resolve(this.storage.filePath)) : '')
+      || (typeof this.memory?.getDir === 'function' ? (this.memory.getDir() || '') : '')
+    if (!dir) {
+      this.storage?.addLog?.({
+        type: 'facts_cleanup_aborted',
+        message: '存量垃圾 facts 迁移中止：找不到数据目录写备份，未删除任何条目',
+        detail: { pendingRemoved: plan.removed.length },
+      })
+      return { ok: false, removed: 0, perContact: plan.perContact, backupFile: '', error: 'no_backup_dir' }
+    }
+    const sp = shanghaiParts(now)
+    const stamp = `${sp.dateKey.replace(/-/g, '')}-${String(sp.hour).padStart(2, '0')}${String(sp.minute).padStart(2, '0')}${String(new Date(now).getUTCSeconds()).padStart(2, '0')}`
+    const backupFile = path.join(dir, `facts-cleanup-backup-${stamp}.json`)
+    try {
+      fs.mkdirSync(dir, { recursive: true })
+      fs.writeFileSync(backupFile, JSON.stringify({
+        version: '1.3.7',
+        createdAt: new Date(now).toISOString(),
+        note: '被清理/隔离/合并的 facts 原条目完整备份，可按 contact+source 回滚',
+        entries: plan.removed,
+      }, null, 2), 'utf8')
+    } catch (error) {
+      this.storage?.addLog?.({
+        type: 'facts_cleanup_aborted',
+        message: `存量垃圾 facts 迁移中止：备份写入失败（${error.message}），未删除任何条目`,
+        detail: { pendingRemoved: plan.removed.length, backupFile },
+      })
+      return { ok: false, removed: 0, perContact: plan.perContact, backupFile: '', error: error.message }
+    }
+    this.storage?.update?.({ contacts: plan.contacts })
+    for (const [name, cleanedMem] of Object.entries(plan.memoryByName)) {
+      const before = memoryByName[name] || {}
+      const changed = ['facts', 'mentionedEvents', 'preferences'].some(
+        (field) => JSON.stringify(before[field] || []) !== JSON.stringify(cleanedMem[field] || []),
+      )
+      if (changed) {
+        try { this.memory.write({ name }, cleanedMem, { now }) } catch { /* 单个联系人写失败不阻塞其余 */ }
+      }
+    }
+    for (const [name, counts] of Object.entries(plan.perContact)) {
+      this.storage?.addLog?.({
+        type: 'facts_cleanup_migration',
+        message: `${name} 存量垃圾 facts 迁移：删除 ${counts.deleted}、隔离 ${counts.quarantined}、合并变体 ${counts.merged}（备份 ${path.basename(backupFile)}）`,
+        detail: { name, ...counts, backupFile },
+      })
+    }
+    return { ok: true, removed: plan.removed.length, perContact: plan.perContact, backupFile }
   }
 
   _normalizeMediaNoSignalLedger(raw = {}) {
@@ -4715,7 +5216,8 @@ class AiService {
       disableJoke,
       hardSignals,
       emotionState: contactMemory?.emotion || null,
-      enablePiggyback: memoryEnabled && Boolean(contact?.name),
+      // v1.3.7：analysisModel 为 GLM 时不索取 memory_delta（智谱期记忆不落盘）
+      enablePiggyback: memoryEnabled && Boolean(contact?.name) && !this.memoryMiningSkipReason().skipped,
       moodLow: moodLowApplied,
       metadataOnly: isMetadataOnlyMedia,
       hasMedia: hasMediaContext,
@@ -4772,6 +5274,10 @@ class AiService {
       winningPiggy = null
       let thinkEmptyFallbackProvider = null
       let thinkEmptyMatched = []
+      const isV137GuardReason = firstGuardRejection && (
+        firstGuardRejection.reason === 'time_of_day_mismatch'
+        || firstGuardRejection.reason === 'stale_event_as_today'
+      )
       const isAnchorGuardReason = firstGuardRejection && (
         firstGuardRejection.reason === 'anchor_repeat_guard'
         || firstGuardRejection.reason === 'answered_question_repeat_guard'
@@ -4783,11 +5289,13 @@ class AiService {
             { role: 'assistant', content: firstGuardRejection.text },
             {
               role: 'user',
-              content: isAnchorGuardReason
+              content: isV137GuardReason
+                ? `【护栏纠偏再生（仅此1次机会）】上一句被拦截：原因=${firstGuardRejection.reason}，命中=「${firstGuardRejection.hit || ''}」${firstGuardRejection.eventDate ? `，该事件实际日期=${firstGuardRejection.eventDate}` : ''}。当前上海时间时段=${greetingPeriod(nowMs)}，问候词必须与时段一致（中午/晚上绝不许说早呀）；旧事件绝不许说成今天/刚发生、绝不许当新事祝贺。请改用6到18字自然口语短句，不带矛盾时间词、不复述旧事件。只输出正文：`
+                : (isAnchorGuardReason
                 ? `【护栏纠偏再生（仅此1次机会）】上一句被拦截：原因=${firstGuardRejection.reason}${firstGuardRejection.hit ? `，命中已重复/已回答的话题锚点=「${firstGuardRejection.hit}」` : ''}。绝对禁止再提该锚点词，绝对禁止再追问历史对话中已经回答过的问题！请改用6到14字自然口语短句简短接话或收住（不追问、不开新话题、不复述旧事件）。只输出正文：`
                 : (firstGuardRejection.reason === 'think_tag_empty_after_strip'
                     ? '【护栏纠偏再生（仅此1次机会）】上一句只输出了思考标签或剥离标签后为空。严禁输出任何 <think>/<thinking>/<reasoning> 等标签！请直接输出一条6到14字自然口语中文回复正文：'
-                    : `【护栏纠偏再生（仅此1次机会）】上一句被拦截：原因=${firstGuardRejection.reason}${firstGuardRejection.hit ? `，命中禁用词/片段=「${firstGuardRejection.hit}」` : ''}。请彻底换角度重写一条6到18字自然口语短句：严禁复述任何标题、话题标签或作者名；严禁声称自己刷到过/看过或作出“先收着/晚点看/明天看”等假承诺；禁用套话黑名单（看乐了/看愣了/我也刷到了/笑死/绝了/这谁顶得住/先收着/明天看）；禁止复用近期回复开头前4字；若涉及时间线重问已答问题，严禁再追问已答问题。只输出正文：`),
+                    : `【护栏纠偏再生（仅此1次机会）】上一句被拦截：原因=${firstGuardRejection.reason}${firstGuardRejection.hit ? `，命中禁用词/片段=「${firstGuardRejection.hit}」` : ''}。请彻底换角度重写一条6到18字自然口语短句：严禁复述任何标题、话题标签或作者名；严禁声称自己刷到过/看过或作出“先收着/晚点看/明天看”等假承诺；禁用套话黑名单（看乐了/看愣了/我也刷到了/笑死/绝了/这谁顶得住/先收着/明天看）；禁止复用近期回复开头前4字；若涉及时间线重问已答问题，严禁再追问已答问题。只输出正文：`)),
             },
           ]
         : []
@@ -5216,9 +5724,42 @@ class AiService {
         }
       }
 
+      // v1.3.7：时段矛盾问候 + 时间错位守卫（与既有护栏共用再生预算 <=1 次）
+      if (!guardBlock && !skipTextChecksForPilotPureEmoji) {
+        const v137Msgs = [
+          ...(Array.isArray(safeContact?.learning?.messages) ? safeContact.learning.messages : []),
+          ...(incoming ? [{ role: 'contact', text: incoming, at: new Date(nowMs).toISOString() }] : []),
+        ]
+        const v137Res = checkV137TextGuards(text, {
+          messages: v137Msgs,
+          facts: safeContact?.learning?.facts || [],
+          topicLog: safeContact?.learning?.topicLog || [],
+          memory: contactMemory,
+          now: nowMs,
+        })
+        if (v137Res.blocked) {
+          guardBlock = {
+            reason: v137Res.reason,
+            hit: v137Res.hit || '',
+            event: v137Res.event || '',
+            eventDate: v137Res.eventDate || '',
+            period: v137Res.period || '',
+          }
+          this.storage.addLog?.({
+            type: v137Res.reason === 'stale_event_as_today' ? 'stale_event_guard_blocked' : 'time_of_day_guard_blocked',
+            message: `${contact?.name || '联系人'} 的回复触发${v137Res.reason === 'stale_event_as_today' ? '时间错位' : '时段矛盾'}守卫被拦截（${v137Res.hit || ''}）`,
+            detail: {
+              name: contact?.name || '', channel: 'reply', reason: v137Res.reason, hit: v137Res.hit || '',
+              event: v137Res.event || '', eventDate: v137Res.eventDate || '', period: v137Res.period || '',
+              rejectedText: text.slice(0, 80), guardAttempt, model: provider.model,
+            },
+          })
+        }
+      }
+
       if (guardBlock) {
         if (guardAttempt === 0) {
-          firstGuardRejection = { text, reason: guardBlock.reason, hit: guardBlock.hit || '', actions: guardBlock.actions }
+          firstGuardRejection = { text, reason: guardBlock.reason, hit: guardBlock.hit || '', actions: guardBlock.actions, event: guardBlock.event || '', eventDate: guardBlock.eventDate || '' }
           guardRegenerated = true
           this.storage.addLog?.({
             type: 'media_guard_regen_triggered',
@@ -5233,8 +5774,13 @@ class AiService {
           || guardBlock.reason === 'answered_question_repeat_guard'
           || guardBlock.reason === 'retired_event_guard'
           || guardBlock.reason === 'retired_material_guard'
+          || guardBlock.reason === 'time_of_day_mismatch'
+          || guardBlock.reason === 'stale_event_as_today'
         ) {
-          const fallbackText = pickShortClosingFallback(incoming)
+          // v1.3.7：时段/时间错位再生仍命中走时段感知轮换兜底（绝不带旧事祝贺、绝不带矛盾问候）
+          const fallbackText = (guardBlock.reason === 'time_of_day_mismatch' || guardBlock.reason === 'stale_event_as_today')
+            ? this.pickRotatingFallback(contact?.name || '', nowMs)
+            : pickShortClosingFallback(incoming)
           guardFallbackUsed = true
           this.storage.addLog?.({
             type: 'anchor_guard_fallback',
@@ -5357,18 +5903,41 @@ class AiService {
     // 私信成功生成草稿后更新联系人本地记忆（Piggyback delta + 轮次/情绪/档位，写入失败或增量坏掉绝不阻塞主回复）
     if (memoryEnabled && contact?.name) {
       try {
+        // v1.3.7：生成实际走 GLM（或 analysisModel 为 GLM）时 memory_delta 不落盘，与 facts 跳过同口径
+        const deltaSkip = this.memoryMiningSkipReason(provider?.model || '')
+        const effectiveDelta = deltaSkip.skipped ? null : (winningPiggy?.delta || null)
+        if (deltaSkip.skipped) {
+          this._logMemorySkipOnce(contact.name, deltaSkip.reason, { channel: 'memory_delta', model: provider?.model || '' })
+        }
+        // recordTurn 内部还有本地规则抽取（extractMemoryFromTurn）会落盘新 facts：
+        // 智谱期 autoLearn 同口径跳过——先快照记忆列表，记轮次后回滚列表，只保留情绪/档位/熔断更新。
+        const memoryListsBefore = deltaSkip.skipped && contactMemory
+          ? {
+              callName: contactMemory.callName || '',
+              facts: contactMemory.facts || [],
+              mentionedEvents: contactMemory.mentionedEvents || [],
+              preferences: contactMemory.preferences || [],
+              unfinishedTopics: contactMemory.unfinishedTopics || [],
+              recentSummary: contactMemory.recentSummary || [],
+            }
+          : null
         const updatedMemory = this.memory.recordTurn({
           contact,
           incoming,
           replyText: text,
           now: nowMs,
           isPublicComment: publicComment,
-          delta: winningPiggy?.delta || null,
+          delta: effectiveDelta,
           hardSignals,
           windowMessages: memoryWindow.windowMessages,
           incomingMeta,
           moodLowUsed: moodLowApplied,
         })
+        if (memoryListsBefore && updatedMemory) {
+          try {
+            this.memory.write(contact, { ...updatedMemory, ...memoryListsBefore }, { now: nowMs })
+          } catch { /* 回滚失败不阻塞主回复，迁移清理兜底 */ }
+        }
         if (updatedMemory?.emotionBreaker?.active) {
           this.storage.addLog?.({
             type: 'ai_reply_blocked_high_risk',
@@ -5717,13 +6286,24 @@ class AiService {
         memory: contactMem,
         now: nowMs,
       })
-      if (sparkRetiredCheck.blocked) {
+      // v1.3.7：时段矛盾/时间错位与退役守卫共用再生预算 <=1 次
+      const sparkV137Check = checkV137TextGuards(text, {
+        messages: recent, facts: learning?.facts || [], topicLog: learning?.topicLog || [], memory: contactMem, now: nowMs,
+      })
+      if (sparkV137Check.blocked) {
+        this.storage.addLog?.({
+          type: sparkV137Check.reason === 'stale_event_as_today' ? 'stale_event_guard_blocked' : 'time_of_day_guard_blocked',
+          message: `${contact?.name || '联系人'} 的播报续火花触发时段/时间错位守卫被拦截（${sparkV137Check.hit || ''}）`,
+          detail: { name: contact?.name || '', channel: 'spark_broadcast', reason: sparkV137Check.reason, hit: sparkV137Check.hit || '', event: sparkV137Check.event || '', eventDate: sparkV137Check.eventDate || '', rejectedText: String(text).slice(0, 80) },
+        })
+      }
+      if (sparkRetiredCheck.blocked || sparkV137Check.blocked) {
         this.storage.addLog?.({
           type: 'media_guard_regen_triggered',
           message: `${contact?.name || '联系人'} 播报续火花触发退役/锚点守卫（${sparkRetiredCheck.reason}:${sparkRetiredCheck.hit}），重新生成 1 次`,
           detail: { name: contact?.name || '', channel: 'spark_broadcast', reason: sparkRetiredCheck.reason, hit: sparkRetiredCheck.hit, rejectedText: String(text).slice(0, 80) },
         })
-        const retry = await generate(`注意：绝对禁止提及「${sparkRetiredCheck.hit}」等已退役或重复的话题锚点，请改写为不含该词的纯日常问候。`)
+        const retry = await generate(`注意：绝对禁止提及「${sparkRetiredCheck.hit || sparkV137Check.hit || ''}」等已退役/重复锚点；当前上海时段=${greetingPeriod(nowMs)}，问候词必须与时段一致（中午/晚上绝不许说早呀），旧事件绝不许说成今天/刚发生或当新事祝贺。请改写为纯日常问候。`)
         const retryText = cleanGeneratedText(retry.text || '', 300)
         const retryCheck = checkRetiredAndAnchorGuard(retryText, {
           topicWarmthState: pickTopicWarmthState(contactMem, contact),
@@ -5732,11 +6312,14 @@ class AiService {
           memory: contactMem,
           now: nowMs,
         })
-        if (retryText && !retryCheck.blocked && !isRobotic(retryText) && !hasThinkingTagLeak(retryText) && !crossConflict(retryText)) {
+        const retryV137Check = checkV137TextGuards(retryText, {
+          messages: recent, facts: learning?.facts || [], topicLog: learning?.topicLog || [], memory: contactMem, now: nowMs,
+        })
+        if (retryText && !retryCheck.blocked && !retryV137Check.blocked && !isRobotic(retryText) && !hasThinkingTagLeak(retryText) && !crossConflict(retryText)) {
           text = retryText
           result = retry
         } else {
-          const fallbackText = pickSparkFallbackGreeting(nowMs)
+          const fallbackText = this.pickRotatingFallback(contact?.name || '', nowMs)
           this.storage.addLog?.({
             type: 'anchor_guard_fallback',
             message: `${contact?.name || '联系人'} 播报续火花退役/锚点守卫再生仍命中，改用普通问候兜底`,
@@ -5834,10 +6417,20 @@ class AiService {
         memory: contactMem,
         now: nowMs,
       })
-      if (compRetiredCheck.blocked) {
+      const compV137Check = checkV137TextGuards(text, {
+        messages: recent, facts: learning?.facts || [], topicLog: learning?.topicLog || [], memory: contactMem, now: nowMs,
+      })
+      if (compV137Check.blocked) {
+        this.storage.addLog?.({
+          type: compV137Check.reason === 'stale_event_as_today' ? 'stale_event_guard_blocked' : 'time_of_day_guard_blocked',
+          message: `${contact?.name || '联系人'} 的伴聊文案触发时段/时间错位守卫被拦截（${compV137Check.hit || ''}）`,
+          detail: { name: contact?.name || '', channel: 'companion', reason: compV137Check.reason, hit: compV137Check.hit || '', event: compV137Check.event || '', eventDate: compV137Check.eventDate || '', rejectedText: String(text).slice(0, 80) },
+        })
+      }
+      if (compRetiredCheck.blocked || compV137Check.blocked) {
         const retry = await this.inquiryCompletion([
           { role: 'system', content: instruction },
-          { role: 'user', content: `上一稿命中已退役或重复的话题锚点「${compRetiredCheck.hit}」，禁止再提该词，换一句自然短问候。` },
+          { role: 'user', content: `上一稿命中已退役/重复锚点或时段/时间错位守卫「${compRetiredCheck.hit || compV137Check.hit || ''}」，禁止再提该词；当前上海时段=${greetingPeriod(nowMs)}，问候词必须与时段一致（中午/晚上绝不许说早呀），旧事件绝不许说成今天/刚发生。换一句自然短问候。` },
         ], { temperature: 0.85, maxTokens: 500, minChars: 2, minChinese: 2 })
         const retryText = cleanGeneratedText(retry.text || '')
         const retryCheck = checkRetiredAndAnchorGuard(retryText, {
@@ -5847,7 +6440,10 @@ class AiService {
           memory: contactMem,
           now: nowMs,
         })
-        if (retryText && !flawed(retryText) && !retryCheck.blocked) {
+        const retryV137Check = checkV137TextGuards(retryText, {
+          messages: recent, facts: learning?.facts || [], topicLog: learning?.topicLog || [], memory: contactMem, now: nowMs,
+        })
+        if (retryText && !flawed(retryText) && !retryCheck.blocked && !retryV137Check.blocked) {
           text = retryText
         } else {
           this.storage.addLog?.({
@@ -5855,7 +6451,7 @@ class AiService {
             message: `${contact?.name || '联系人'} 伴聊文案触发退役/锚点守卫且再生仍命中，改用普通问候兜底`,
             detail: { name: contact?.name || '', channel: 'companion', reason: compRetiredCheck.reason, hit: compRetiredCheck.hit },
           })
-          const fallbackText = pickSparkFallbackGreeting(nowMs)
+          const fallbackText = this.pickRotatingFallback(contact?.name || '', nowMs)
           return { ok: true, text: fallbackText, fallback: true, guardRegenerated: true, guardFallbackUsed: true, model: result.model, provider: result.provider, aiLabel: result.aiLabel, elapsedMs: Date.now() - started }
         }
       }
@@ -5872,6 +6468,13 @@ class AiService {
   // 长期记忆提炼
   async mineFacts({ name, messages = [], existing = [], isPublicComment = false } = {}) {
     if (!name) return { ok: false, facts: [] }
+    // v1.3.7：analysisModel 为 GLM 时真正跳过 facts 每日重写（不调用、不落盘、只记日志）；
+    // hydrogen/flash 恢复后依据配置自动恢复。返回 existing 原条目且 skipped=true，调用方不得写回。
+    const glmSkip = this.memoryMiningSkipReason()
+    if (glmSkip.skipped) {
+      this._logMemorySkipOnce(name, glmSkip.reason, { channel: 'mine_facts', analysisModel: glmSkip.analysisModel })
+      return { ok: true, skipped: true, reason: glmSkip.reason, facts: Array.isArray(existing) ? existing : [] }
+    }
     const rawRecent = normalizeLearnedMessages(messages).slice(-60)
     const { messages: recent } = stripMediaRoundMessages(rawRecent)
     const hasSubstantiveContact = recent.some((m) => isSubstantiveContactMessage(m))
@@ -5880,7 +6483,8 @@ class AiService {
       { dedupe: true },
     )
     const existingTexts = cleanedExisting.facts.map(factText).filter(Boolean)
-    if (!recent.length || !hasSubstantiveContact) return { ok: true, facts: existingTexts.map((text) => ({ at: new Date().toISOString(), text })) }
+    // v1.3.7：无实质消息不重写、不重盖时间戳（旧代码逐日刷新 factsUpdatedAt 的来源之一）
+    if (!recent.length || !hasSubstantiveContact) return { ok: true, skipped: true, reason: 'no_substantive_contact', facts: Array.isArray(existing) ? existing : [] }
     const transcript = recent.map((item) => `${item.role === 'me' ? '我' : '对方'}：${item.text}`).join('\n')
     const context = existingTexts.length ? `\n已记住的事实（去重后合并，被推翻的按新消息为准）：${existingTexts.join('；')}` : ''
     const result = await this.inquiryCompletion([
@@ -5897,7 +6501,16 @@ class AiService {
       },
       { role: 'user', content: transcript },
     ], { temperature: 0.2, maxTokens: 400, minChars: 1, excludeGlm: true }).catch(() => null)
-    if (!result) return { ok: true, facts: existingTexts.map((text) => ({ at: new Date().toISOString(), text })) }
+    // v1.3.7 根因修复：excludeGlm 后非 GLM provider 全失败（如 V-API 403）时旧代码仍 return ok
+    // 并重盖时间戳，automation 照写 factsUpdatedAt 造成逐日假刷新。现明确 skipped，不落盘。
+    if (!result) {
+      this._logMemorySkipOnce(name, 'mining_provider_unavailable', { channel: 'mine_facts' })
+      return { ok: true, skipped: true, reason: 'mining_provider_unavailable', facts: Array.isArray(existing) ? existing : [] }
+    }
+    if (isGlmModelName(result.model)) {
+      this._logMemorySkipOnce(name, 'generated_model_glm', { channel: 'mine_facts', model: result.model })
+      return { ok: true, skipped: true, reason: 'generated_model_glm', facts: Array.isArray(existing) ? existing : [] }
+    }
     const mined = String(result.text || '')
       .split(/(?:\n+|\s*[-•·]\s+|[；;])/)
       .map((line) => line.replace(/^[-•·]\s*/, '').trim())
@@ -5905,7 +6518,14 @@ class AiService {
       .filter((line) => line.length >= 4 && line.length <= 48)
       .filter((line) => !isPollutedFactText(line))
     const dedupedMerged = cleanContactFacts([...new Set([...existingTexts, ...mined])], { dedupe: true })
-    const facts = dedupedMerged.facts.map(factText).filter(Boolean).slice(-30).map((text) => ({ at: new Date().toISOString(), text }))
+    // v1.3.7：保留存量条目原对象/原时间戳，只给新提炼条目盖当前时间（旧事实不得靠重写变新鲜）
+    const existingByText = new Map()
+    for (const item of (Array.isArray(existing) ? existing : [])) {
+      const t = factText(item)
+      if (t && !existingByText.has(t)) existingByText.set(t, item)
+    }
+    const facts = dedupedMerged.facts.map(factText).filter(Boolean).slice(-30)
+      .map((text) => existingByText.get(text) || ({ at: new Date().toISOString(), text }))
     if (!isPublicComment && !isPublicCommentContext({ name }) && this.storage.get().settings?.longTermMemory !== false) {
       try { this.memory.syncMinedFacts({ name }, facts) } catch { /* ignore */ }
       // v1.3.5：挖掘到结果类事实时，立即关闭同槽位旧事件并退出素材池
@@ -5932,6 +6552,11 @@ class AiService {
   // 中期话题总结
   async summarizeRecentTopic({ name, messages = [], existing = [], isPublicComment = false } = {}) {
     if (!name) return { ok: true, topics: Array.isArray(existing) ? existing : [] }
+    const glmSkipTopic = this.memoryMiningSkipReason()
+    if (glmSkipTopic.skipped) {
+      this._logMemorySkipOnce(name, glmSkipTopic.reason, { channel: 'summarize_topic', analysisModel: glmSkipTopic.analysisModel })
+      return { ok: true, skipped: true, reason: glmSkipTopic.reason, topics: Array.isArray(existing) ? existing : [] }
+    }
     const rawRecent = normalizeLearnedMessages(messages).slice(-10)
     if (!rawRecent.length) return { ok: true, topics: Array.isArray(existing) ? existing : [] }
     const { messages: recent, hasMediaInWindow } = stripMediaRoundMessages(rawRecent)
@@ -5953,7 +6578,10 @@ class AiService {
       },
       { role: 'user', content: transcript },
     ], { temperature: 0.2, maxTokens: 400, minChars: 4, minChinese: 2, excludeGlm: true }).catch(() => null)
-    if (!result) return { ok: true, topics: Array.isArray(existing) ? existing : [] }
+    if (!result || isGlmModelName(result.model)) {
+      this._logMemorySkipOnce(name, !result ? 'mining_provider_unavailable' : 'generated_model_glm', { channel: 'summarize_topic', model: result?.model || '' })
+      return { ok: true, skipped: true, reason: !result ? 'mining_provider_unavailable' : 'generated_model_glm', topics: Array.isArray(existing) ? existing : [] }
+    }
     const summary = cleanTopicSummary(result.text)
     if (!summary) return { ok: true, topics: Array.isArray(existing) ? existing : [] }
     const nextEntry = hasMediaInWindow
@@ -6097,11 +6725,14 @@ class AiService {
 
     const unfinishedTopics = []
     const seenTopicText = new Set()
+    let staleTopicAnchorsExcluded = 0
     const collectTopic = (t) => {
       if (isMediaDerivedTopic(t, rawProactiveMsgs)) return
       const txt = cleanTopicSummary(t?.text || t)
       if (!txt || FACT_NOISE_RE.test(txt) || seenTopicText.has(txt)) return
       if (t?.expires_at && new Date(t.expires_at).getTime() <= nowMs) return
+      // v1.3.7 锚点新鲜度：>14 天 topicLog 旧锚点不入主动草稿锚点池
+      if (!isFreshAnchorAt(t?.at, nowMs)) { staleTopicAnchorsExcluded += 1; return }
       seenTopicText.add(txt)
       unfinishedTopics.push({ text: txt, at: t?.at || '' })
     }
@@ -6129,6 +6760,13 @@ class AiService {
     const topicsText = unfinishedTopics.length
       ? unfinishedTopics.slice(-5).map((t) => `- ${t.text}`).join('\n')
       : '（无未完话题记录）'
+    if (staleTopicAnchorsExcluded > 0) {
+      this.storage.addLog?.({
+        type: 'spark_anchor_stale_filtered',
+        message: `${contact?.name || '联系人'} 主动草稿锚点池已排除 ${staleTopicAnchorsExcluded} 条 >14 天旧锚点`,
+        detail: { name: contact?.name || '', channel: 'proactive_draft', excludedCount: staleTopicAnchorsExcluded, maxAgeDays: SPARK_ANCHOR_MAX_AGE_DAYS },
+      })
+    }
 
     const systemPrompt = `<role>你是账号主人，现在想温和地给一位熟人写一条主动跟进参考草稿（由号主本人审核复制，不是客服也不是群发）。</role>
 
@@ -6163,50 +6801,76 @@ ${topicsText}
     const base = apiBase(provider.baseUrl)
     const cfgTokens = Number(this.pricing?.models?.[provider.model]?.escalationMaxOutputTokens || 8192)
     const tokenBudget = Math.max(8192, cfgTokens)
-    let out
-    try {
-      out = await this.post(
-        `${base}/chat/completions`,
-        { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.keyFor(provider)}` } },
-        JSON.stringify({
-          model: provider.model,
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userPrompt },
-          ],
-          temperature: 0.65,
-          max_tokens: tokenBudget,
-        }),
-        { retries: 0, timeoutMs: 35000 },
-      )
-    } catch (budgetErr) {
-      if (tokenBudget > 2000 && isMaxTokensReject(budgetErr)) {
-        out = await this.post(
+    const generateProactiveOnce = async (correction = '') => {
+      const messages = [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: correction ? `${userPrompt}\n\n${correction}` : userPrompt },
+      ]
+      try {
+        return await this.post(
           `${base}/chat/completions`,
           { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.keyFor(provider)}` } },
-          JSON.stringify({
-            model: provider.model,
-            messages: [
-              { role: 'system', content: systemPrompt },
-              { role: 'user', content: userPrompt },
-            ],
-            temperature: 0.65,
-            max_tokens: 2000,
-          }),
+          JSON.stringify({ model: provider.model, messages, temperature: 0.65, max_tokens: tokenBudget }),
           { retries: 0, timeoutMs: 35000 },
         )
-      } else {
+      } catch (budgetErr) {
+        if (tokenBudget > 2000 && isMaxTokensReject(budgetErr)) {
+          return this.post(
+            `${base}/chat/completions`,
+            { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.keyFor(provider)}` } },
+            JSON.stringify({ model: provider.model, messages, temperature: 0.65, max_tokens: 2000 }),
+            { retries: 0, timeoutMs: 35000 },
+          )
+        }
         throw budgetErr
       }
     }
-
-    const usage = extractUsage(out)
-    this.costGate?.recordUsage?.({ model: provider.model, module: 'proactive_draft', usage, now: nowMs })
-    this.noteProviderSuccess(provider)
-
-    const text = stripTrailingPeriod(cleanGeneratedText(choiceText(out, 240), 240))
-    if (!text || hasThinkingTagLeak(text) || detectFormatLeak(text).leaked || isReasoningLeak(text) || hasEthicsIssue(text)) {
-      return null
+    // v1.3.7：时段矛盾/时间错位守卫共用再生预算 <=1 次，仍命中走轮换兜底草稿
+    let text = ''
+    let usage = null
+    let proactiveCorrection = ''
+    for (let proactiveAttempt = 0; proactiveAttempt < 2; proactiveAttempt += 1) {
+      const out = await generateProactiveOnce(proactiveCorrection)
+      usage = extractUsage(out)
+      this.costGate?.recordUsage?.({ model: provider.model, module: 'proactive_draft', usage, now: nowMs })
+      this.noteProviderSuccess(provider)
+      text = stripTrailingPeriod(cleanGeneratedText(choiceText(out, 240), 240))
+      if (!text || hasThinkingTagLeak(text) || detectFormatLeak(text).leaked || isReasoningLeak(text) || hasEthicsIssue(text)) {
+        return null
+      }
+      const v137ProactiveRes = checkV137TextGuards(text, {
+        messages: rawProactiveMsgs,
+        facts: contact?.learning?.facts || [],
+        topicLog: contact?.learning?.topicLog || [],
+        memory: contactMem,
+        now: nowMs,
+      })
+      if (!v137ProactiveRes.blocked) break
+      this.storage.addLog?.({
+        type: v137ProactiveRes.reason === 'stale_event_as_today' ? 'stale_event_guard_blocked' : 'time_of_day_guard_blocked',
+        message: `${contact?.name || '联系人'} 的主动草稿触发时段/时间错位守卫被拦截（${v137ProactiveRes.hit || ''}）`,
+        detail: {
+          name: contact?.name || '', channel: 'proactive_draft', reason: v137ProactiveRes.reason,
+          hit: v137ProactiveRes.hit || '', event: v137ProactiveRes.event || '',
+          eventDate: v137ProactiveRes.eventDate || '', rejectedText: text.slice(0, 80),
+          attempt: proactiveAttempt, model: provider.model,
+        },
+      })
+      if (proactiveAttempt === 0) {
+        proactiveCorrection = `【护栏纠偏再生（仅此1次机会）】上一稿被拦截：${v137ProactiveRes.reason}「${v137ProactiveRes.hit || ''}」。当前上海时段=${greetingPeriod(nowMs)}，问候词必须与时段一致（中午/晚上绝不许说早呀），旧事件绝不许说成今天/刚发生或当新事祝贺。重写一条草稿，只输出正文。`
+        continue
+      }
+      const fallbackText = this.pickRotatingFallback(contact?.name || '', nowMs)
+      this.storage.addLog?.({
+        type: 'anchor_guard_fallback',
+        message: `${contact?.name || '联系人'} 主动草稿时段/时间错位守卫再生仍命中，改用轮换兜底`,
+        detail: { name: contact?.name || '', channel: 'proactive_draft', reason: v137ProactiveRes.reason, hit: v137ProactiveRes.hit || '', fallbackText },
+      })
+      return {
+        ok: true, text: fallbackText, anchors: [], openerType: 'fallback_greeting',
+        fallback: true, guardRegenerated: true, guardFallbackUsed: true,
+        model: provider.model, provider: provider.name, usage,
+      }
     }
     const proactiveRetiredGuard = checkRetiredAndAnchorGuard(text, {
       topicWarmthState: pickTopicWarmthState(contactMem, contact),
@@ -6416,13 +7080,21 @@ ${topicsText}
     }
 
     // 取材 2：未完话题 topicLog / unfinishedTopics（剔除污染、退役与 7 天已用锚点）
+    // v1.3.7 锚点新鲜度：>14 天（或无日期无法证明新鲜）的 topicLog 旧锚点不入池
     const unfinishedTopics = []
     const seenTopicText = new Set()
+    let staleTopicAnchorsExcluded = 0
+    const staleTopicAnchorTexts = []
     const collectTopic = (t) => {
       if (isMediaDerivedTopic(t, rawSparkMsgs)) return
       const txt = cleanTopicSummary(t?.text || t)
       if (!txt || isPollutedFactText(txt) || seenTopicText.has(txt)) return
       if (t?.expires_at && new Date(t.expires_at).getTime() <= nowMs) return
+      if (!isFreshAnchorAt(t?.at, nowMs)) {
+        staleTopicAnchorsExcluded += 1
+        if (staleTopicAnchorTexts.length < 10) staleTopicAnchorTexts.push(txt.slice(0, 60))
+        return
+      }
       const retiredRes = isMaterialOrAnchorRetired({ id: t?.id || '', text: txt }, retiredIndex)
       if (retiredRes.retired) {
         recordRetiredFiltered({ id: t?.id || '', text: txt }, retiredRes, 'unfinishedTopics')
@@ -6459,6 +7131,12 @@ ${topicsText}
       .slice(-6)
     const substantiveContactSnippets = recentSnippets.filter((m) => {
       if (m.role !== 'contact' || !isSubstantiveContactMessage(m)) return false
+      // v1.3.7：带日期且 >14 天的旧消息片段同样不作续火花锚点
+      if (m.at && !isFreshAnchorAt(m.at, nowMs)) {
+        staleTopicAnchorsExcluded += 1
+        if (staleTopicAnchorTexts.length < 10) staleTopicAnchorTexts.push(String(m.text || '').slice(0, 60))
+        return false
+      }
       const retiredRes = isMaterialOrAnchorRetired({ id: '', text: m.text }, retiredIndex)
       if (retiredRes.retired) {
         recordRetiredFiltered({ id: '', text: m.text }, retiredRes, 'substantiveContactSnippets')
@@ -6581,6 +7259,35 @@ ${topicsText}
       && substantiveContactSnippets.length === 0
       && pilotAvailableItems.length === 0
     )
+    if (staleTopicAnchorsExcluded > 0) {
+      this.storage.addLog?.({
+        type: 'spark_anchor_stale_filtered',
+        message: `${contact?.name || '联系人'} 续火花锚点池已排除 ${staleTopicAnchorsExcluded} 条 >14 天旧锚点`,
+        detail: {
+          name: contact?.name || '', channel: 'spark',
+          excludedCount: staleTopicAnchorsExcluded, excluded: staleTopicAnchorTexts,
+          maxAgeDays: SPARK_ANCHOR_MAX_AGE_DAYS, emptyPoolAfterFilter: isEmptyMaterialPool,
+        },
+      })
+    }
+    // v1.3.7：旧锚点被排除后无新鲜锚点 -> 直接走时段轮换兜底，不再烧模型硬凑旧话题
+    if (isEmptyMaterialPool && staleTopicAnchorsExcluded > 0) {
+      const fallbackText = this.pickRotatingFallback(contactName, nowMs, { excludeTexts: recentSparkTexts })
+      this.storage.addLog?.({
+        type: 'spark_task_draft_opener_fallback',
+        message: `${contact?.name || '联系人'} 无新鲜锚点（已排除 ${staleTopicAnchorsExcluded} 条旧锚点），走轮换兜底问候`,
+        detail: {
+          name: contact?.name || '', channel: 'spark', attempts: 0,
+          reason: 'no_fresh_anchor', excludedCount: staleTopicAnchorsExcluded,
+          fallbackText, guardFallbackUsed: true, model: '',
+        },
+      })
+      return {
+        ok: true, text: fallbackText, anchors: [], openerType: 'fallback_greeting',
+        fallback: true, guardFallbackUsed: true, attempts: 0,
+        staleAnchorsExcluded: staleTopicAnchorsExcluded, model: '', provider: '',
+      }
+    }
 
     const stylePool = stripMediaRoundMessages(normalizeLearnedMessages(
       Array.isArray(contact?.learning?.styleMessages) && contact.learning.styleMessages.length
@@ -6691,8 +7398,8 @@ ${snippetsText}${pilotSparkCtx ? `\n\n${pilotSparkCtx.timelineBlock}` : ''}${rec
       contact?.profile?.relation || '',
     ].filter(Boolean).join('\n')
 
-    const makeFallbackResult = (winner, usage, attemptsUsed, reasonCode, rejectedText, violations) => {
-      const fallbackText = pickSparkFallbackGreeting(nowMs)
+    const makeFallbackResult = (winner, usage, attemptsUsed, reasonCode, rejectedText, violations, fallbackTextOverride = '') => {
+      const fallbackText = fallbackTextOverride || this.pickRotatingFallback(contactName, nowMs, { excludeTexts: recentSparkTexts })
       this.storage.addLog?.({
         type: 'spark_task_draft_opener_fallback',
         message: `${contact?.name || '联系人'} 的续火花校验未通过（${reasonCode}），已回退普通问候`,
@@ -6708,7 +7415,7 @@ ${snippetsText}${pilotSparkCtx ? `\n\n${pilotSparkCtx.timelineBlock}` : ''}${rec
           guardFallbackUsed: true,
           thinkTagStripped,
           ...(retiredGuardReason ? { retiredGuardReason, retiredGuardHit } : {}),
-          model: winner.model,
+          model: winner?.model || '',
         },
       })
       return {
@@ -6731,7 +7438,7 @@ ${snippetsText}${pilotSparkCtx ? `\n\n${pilotSparkCtx.timelineBlock}` : ''}${rec
     for (let attempt = 1; attempt <= MAX_OPENER_ATTEMPTS; attempt += 1) {
       const attemptUserPrompt = attempt === 1
         ? userPrompt
-        : `${userPrompt}\n\n【重试提示】上一次生成未通过校验（${lastOpenerViolations.join(',')}）：${firstGuardRejection?.hit ? `绝对禁止提及「${firstGuardRejection.hit}」等已退役或重复话题锚点！` : ''}请严格写成单句短话（全篇<=36字、首句<=24字），禁两段式查户口和书面连接词，禁复读近几日消息或已用锚点，严禁输出思考标签，严禁编造素材池外任何喜好/关系/经历/数字。`
+        : `${userPrompt}\n\n【重试提示】上一次生成未通过校验（${lastOpenerViolations.join(',')}）：${firstGuardRejection?.hit ? `绝对禁止提及「${firstGuardRejection.hit}」等已退役或重复话题锚点！` : ''}${(firstGuardRejection?.reason === 'time_of_day_mismatch' || firstGuardRejection?.reason === 'stale_event_as_today') ? `当前上海时段=${greetingPeriod(nowMs)}，问候词必须与时段一致（中午/晚上绝不许说早呀），旧事件绝不许说成今天/刚发生或当新事祝贺！` : ''}请严格写成单句短话（全篇<=36字、首句<=24字），禁两段式查户口和书面连接词，禁复读近几日消息或已用锚点，严禁输出思考标签，严禁编造素材池外任何喜好/关系/经历/数字。`
 
       let winner = null
       let out = null
@@ -6858,6 +7565,38 @@ ${snippetsText}${pilotSparkCtx ? `\n\n${pilotSparkCtx.timelineBlock}` : ''}${rec
       if (detectFormatLeak(candidateText).leaked || isReasoningLeak(candidateText) || hasEthicsIssue(candidateText)) {
         return null
       }
+      // v1.3.7：时段矛盾 + 时间错位守卫（共用再生预算 <=1 次，仍命中走轮换兜底）
+      const v137SparkRes = checkV137TextGuards(candidateText, {
+        messages: rawSparkMsgs,
+        facts: contact?.learning?.facts || [],
+        topicLog: contact?.learning?.topicLog || [],
+        memory: contactMem,
+        now: nowMs,
+      })
+      if (v137SparkRes.blocked) {
+        lastOpenerViolations = [`${v137SparkRes.reason}:${v137SparkRes.hit || ''}`]
+        this.storage.addLog?.({
+          type: v137SparkRes.reason === 'stale_event_as_today' ? 'stale_event_guard_blocked' : 'time_of_day_guard_blocked',
+          message: `${contact?.name || '联系人'} 的续火花文案触发${v137SparkRes.reason === 'stale_event_as_today' ? '时间错位' : '时段矛盾'}守卫被拦截（${v137SparkRes.hit || ''}）`,
+          detail: {
+            name: contact?.name || '', channel: 'spark', reason: v137SparkRes.reason, hit: v137SparkRes.hit || '',
+            event: v137SparkRes.event || '', eventDate: v137SparkRes.eventDate || '', period: v137SparkRes.period || '',
+            rejectedText: candidateText.slice(0, 80), attempt, model: winner.model,
+          },
+        })
+        if (!guardRegenerated && attempt < MAX_OPENER_ATTEMPTS) {
+          guardRegenerated = true
+          firstGuardRejection = { text: candidateText, reason: v137SparkRes.reason, hit: v137SparkRes.hit || '' }
+          this.storage.addLog?.({
+            type: 'media_guard_regen_triggered',
+            message: `${contact?.name || '联系人'} 续火花触发时段/时间错位守卫（${v137SparkRes.reason}:${v137SparkRes.hit || ''}），共用再生预算重生成 1 次`,
+            detail: { name: contact?.name || '', channel: 'spark', reason: v137SparkRes.reason, hit: v137SparkRes.hit || '', rejectedText: candidateText, model: winner.model },
+          })
+          continue
+        }
+        guardFallbackUsed = true
+        return makeFallbackResult(winner, usage, attempt, v137SparkRes.reason, candidateText, lastOpenerViolations)
+      }
       if (pilotSparkCtx) {
         if (!pilotSparkCtx.emojiGate.allowEmoji) {
           candidateText = candidateText.replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, '').trim()
@@ -6911,7 +7650,7 @@ ${snippetsText}${pilotSparkCtx ? `\n\n${pilotSparkCtx.timelineBlock}` : ''}${rec
           continue
         }
         guardFallbackUsed = true
-        const fallbackPreview = pickSparkFallbackGreeting(nowMs)
+        const fallbackPreview = this.pickRotatingFallback(contactName, nowMs, { excludeTexts: recentSparkTexts })
         this.storage.addLog?.({
           type: 'anchor_guard_fallback',
           message: `${contact?.name || '联系人'} 续火花退役/锚点守卫再生 1 次仍命中（${sparkGuardRes.reason}:${sparkGuardRes.hit || ''}），改用普通问候兜底`,
@@ -6928,7 +7667,7 @@ ${snippetsText}${pilotSparkCtx ? `\n\n${pilotSparkCtx.timelineBlock}` : ''}${rec
             model: winner.model,
           },
         })
-        return makeFallbackResult(winner, usage, attempt, sparkGuardRes.reason, candidateText, lastOpenerViolations)
+        return makeFallbackResult(winner, usage, attempt, sparkGuardRes.reason, candidateText, lastOpenerViolations, fallbackPreview)
       }
       const zhCount = (candidateText.match(/[\u4e00-\u9fa5]/g) || []).length
       if (zhCount < 2 || [...candidateText].length > 80) {
@@ -7246,6 +7985,22 @@ module.exports = {
   isSparkNearDuplicate,
   checkSparkAnchorReuse,
   pickSparkFallbackGreeting,
+  pickRotatingFallbackGreeting,
+  FALLBACK_GREETING_POOLS,
+  shanghaiParts,
+  shanghaiDateKey,
+  greetingPeriod,
+  checkTimeOfDayGreeting,
+  checkStaleEventAsToday,
+  checkV137TextGuards,
+  isFreshAnchorAt,
+  SPARK_ANCHOR_MAX_AGE_DAYS,
+  isGlmModelName,
+  analysisModelOf,
+  memoryMiningSkip,
+  classifyFactForCleanup,
+  cleanFactListV137,
+  planFactsCleanup,
   MEDIA_CLICHE_BLACKLIST,
   HONEST_NO_SIGNAL_FALLBACKS,
   extractMediaTitleCores,

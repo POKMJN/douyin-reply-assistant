@@ -29,6 +29,8 @@ const defaults = {
   yesterdaySummary: null,
   lastSeenPairs: [],
   lastSentPairs: [],
+  fallbackGreetingLedger: [],
+  sparkSentLedger: [],
   appearance: { theme: 'auto', defaultTone: '' },
   settings: {
     launchOnStartup: false, startMinimized: false, minimizeToTray: true, confirmBeforeSend: true,
@@ -201,8 +203,10 @@ function migrateLegacy(input) {
     costLedger: isPlainObject(saved.costLedger) ? { ...emptyCostLedger(), ...saved.costLedger } : emptyCostLedger(),
     dailyQuotaMeta: isPlainObject(saved.dailyQuotaMeta) ? { date: String(saved.dailyQuotaMeta.date || ''), lastResetAt: String(saved.dailyQuotaMeta.lastResetAt || '') } : { date: '', lastResetAt: '' },
     yesterdaySummary: isPlainObject(saved.yesterdaySummary) ? { ...saved.yesterdaySummary } : null,
-    lastSeenPairs: Array.isArray(saved.lastSeenPairs) ? saved.lastSeenPairs : [],
+    lastSeenPairs: Array.isArray(saved.lastSeenPairs) ? saved.lastSentPairs : [],
     lastSentPairs: Array.isArray(saved.lastSentPairs) ? saved.lastSentPairs : [],
+    fallbackGreetingLedger: Array.isArray(saved.fallbackGreetingLedger) ? saved.fallbackGreetingLedger.slice(-200) : [],
+    sparkSentLedger: Array.isArray(saved.sparkSentLedger) ? saved.sparkSentLedger.slice(-200) : [],
     appearance,
     automation,
     settings: {
