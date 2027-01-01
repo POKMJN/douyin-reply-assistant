@@ -1,3 +1,16 @@
+## 抖音回复助手 v2.3.0（免费/小模型专属精简短指令 Prompt）
+
+### 本版改进
+- **新增精简短指令 Prompt**（`electron/ai-service.cjs`：`buildCompactChatPrompt`、`shouldUseCompactPrompt`）：
+  - 在免费/GLM 模型（或 `settings.promptProfile = 'compact'`）下自动启用，移除多层嵌套 XML 规则墙，将系统提示词大幅压缩（历史滑窗同步收紧至最近 6 条 / 900 字）。
+  - 保留全部核心硬护栏：时段诚实纠偏、6–18 字自然口语短句、禁客服腔、禁 `<think>`/前缀、禁编造、防把刚说的话当成“上次说的”、`mood:low` / 严肃场景禁玩笑禁 Emoji。
+- **支持 `settings.promptProfile` 配置**：`auto`（默认：GLM 自动走精简版，非 GLM 走完整版）/ `compact` / `full`。
+
+### 验收数据
+- 新增 `tests/58-v230-compact-prompt.test.cjs`；桌面端全量单元测试与隐私检查全部通过，并完成真实免费 GLM 在线对比测验。
+
+---
+
 ## 抖音回复助手 v2.2.0（免费模型优先改造：记忆治乱、停用失效模型、账本清零修复）
 
 ### 本版改进

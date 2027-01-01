@@ -1188,8 +1188,70 @@ function hasMoodLowSelfFabrication(replyText, contact = {}) {
   return !myHistory.includes(m[0])
 }
 
+// ---- 免费/小模型精简短指令 prompt（v2.3.0：体积压缩 ~80%，去冗余 XML，保留全部硬护栏）----
+function buildCompactChatPrompt(contact, incoming = '', { media = null, mediaAnalysis = '', memoryBlock = '', isPublicComment = false, now = Date.now(), disableJoke = false, hardSignals = null, emotionState = null, moodLow = false, pilotTopicWarmth = null, hasMedia: hasMediaOpt = false, recentMediaStarts: recentMediaStartsOpt = null } = {}) {
+  const profile = contact?.profile || {}
+  const rawLearning = contact?.learning || {}
+  const publicComment = Boolean(isPublicComment || isPublicCommentContext(contact))
+  const time = timeContext(now)
+  const signalInfo = hardSignals || contact?._hardSignals || (!publicComment ? detectHardSignals({ incoming, messages: rawLearning.messages, learning: rawLearning, incomingMeta: contact?._incomingMeta, now }) : { hit: false })
+  const effectiveEmotion = emotionState || contact?._emotionState || null
+  const noJoke = Boolean(disableJoke || contact?._disableJoke || signalInfo?.hit || ['impatient', 'upset', 'boundary_risk'].includes(effectiveEmotion?.state))
+  const hasMedia = Boolean(
+    hasMediaOpt
+    || mediaAnalysis
+    || (media && (
+      media.frames?.length
+      || countEffectiveAsrChars(media.audioTranscript || '') >= 5
+      || (Array.isArray(media.videoComments) && media.videoComments.length && media.commentGrade !== 'none')
+    )),
+  )
+  const examples = Array.isArray(profile.examples) ? profile.examples.map((x) => String(x || '').trim()).filter(Boolean).slice(-3) : []
+  const relation = profile.relationship || profile.relation || '熟人'
+  const call = profile.call ? `，称呼：${profile.call}` : ''
+  const boundary = profile.boundary ? `\n忌讳：${profile.boundary}` : ''
+  const cleanMem = publicComment ? '' : String(memoryBlock || contact?._memoryBlock || '')
+    .replace(/^【联系人本地记忆[^】]*】\s*/m, '')
+    .trim()
+    .slice(0, 180)
+  const toneLine = (noJoke || moodLow)
+    ? (moodLow
+        ? '4. 语气：对方有点累或低落，回一句温和轻短的关心（白天别说“早点睡/晚安”），不开玩笑、不用emoji、不编造自己的惨事。'
+        : '4. 语气：保持克制真诚的短句，不开玩笑、不抖机灵、不用emoji。')
+    : '4. 语气：轻松口语化，像平时随手回熟人；允许不用emoji，最多1个，严禁方括号表情。'
+  const mediaLine = hasMedia
+    ? `\n5. 作品分享：只按画面/口播/评论细节随口反应，禁复述标题/作者/#标签，禁说“我也刷到了/笑死/绝了/先收着”。${(recentMediaStartsOpt && recentMediaStartsOpt.length) ? `避免开头：${recentMediaStartsOpt.slice(-3).join('/')}` : ''}`
+    : ''
+  const styleLine = examples.length ? `\n模仿本人句风（别照抄）：${examples.join(' / ')}` : ''
+  const memLine = (!hasMedia && cleanMem) ? `\n已知记忆（没写的别编）：\n${cleanMem}` : ''
+  const timelineLine = (!publicComment && pilotTopicWarmth?.timelineBlock)
+    ? `\n${String(pilotTopicWarmth.timelineBlock).slice(0, 160)}`
+    : ''
+
+  return `你是账号本人，在回${publicComment ? '抖音评论' : '抖音私信'}（对方关系：${relation}${call}）。
+现在时间：${time.dateLabel} ${time.display}（${time.label}）。问候和作息必须符合现在时段（如中午/下午别说早安、晚安或早点睡）。
+
+要求：
+1. 只回 1 句自然中文口语，6 到 18 个字（最多 25 字），不要复述对方原话。
+2. 禁止客服腔（“我理解你的感受”“听起来你…”），禁止讲道理、查户口式连环问。
+3. 严禁编造没发生过/没记录过的事，不确定就直说“不太记得了”或“不知道”；不要把刚聊过的这句话说成“上次说的”。
+${toneLine}${mediaLine}${boundary}${styleLine}${memLine}${timelineLine}
+
+只输出要发送的正文纯文本，不要引号、思考标签（<think>）、前缀或解释；不适合回时只输出：[不回复]`
+}
+
+function shouldUseCompactPrompt(promptOpts = {}, providerModel = '') {
+  const mode = String(promptOpts?.promptProfile || 'auto').toLowerCase()
+  if (mode === 'compact') return true
+  if (mode === 'full') return false
+  return isGlmModelName(providerModel || promptOpts?.analysisModel || '')
+}
+
 // ---- 核心 prompt：聊天回复（Gemini 分段结构 + 引擎分层上下文）----
-function buildChatPrompt(contact, incoming = '', skills = [], { media = null, mediaAnalysis = '', memoryBlock = '', isPublicComment = false, now = Date.now(), disableJoke = false, hardSignals = null, emotionState = null, enablePiggyback = true, moodLow = false, pilotTopicWarmth = null, hasMedia: hasMediaOpt = false, recentMediaStarts: recentMediaStartsOpt = null } = {}) {
+function buildChatPrompt(contact, incoming = '', skills = [], { media = null, mediaAnalysis = '', memoryBlock = '', isPublicComment = false, now = Date.now(), disableJoke = false, hardSignals = null, emotionState = null, enablePiggyback = true, moodLow = false, pilotTopicWarmth = null, hasMedia: hasMediaOpt = false, recentMediaStarts: recentMediaStartsOpt = null, promptProfile = 'full' } = {}) {
+  if (promptProfile === 'compact') {
+    return buildCompactChatPrompt(contact, incoming, { media, mediaAnalysis, memoryBlock, isPublicComment, now, disableJoke, hardSignals, emotionState, moodLow, pilotTopicWarmth, hasMedia: hasMediaOpt, recentMediaStarts: recentMediaStartsOpt })
+  }
   const profile = contact?.profile || {}
   const rawLearning = contact?.learning || {}
   const learning = {
@@ -1454,9 +1516,10 @@ function buildChatMessages(contact, incoming, media, mediaAnalysis = '', skills 
         ? '以下是该图文的原图序列，必须按顺序看完。第 1 张通常只是引流封面，事实、矛盾与反转多在后续图片里，禁止只盯第一张的大字或人物下结论。'
         : '以下是正片关键帧（真实解码画面）。请结合真实画面人物动作、场景氛围与生活情境自然接话。聚焦画面真实生活感与第一反应，严禁复述标题、话题标签或作者名。'
   const mediaText = `[当前消息] ${current || '[视频]'}\n媒体捕获状态：${mediaCaptureSummary({ ...media, frames })}\n${analysis ? `视频理解结果：${analysis}\n` : ''}${audioTranscript}${commentText}${lowInfoNotice}${frameLabelsLine}[画面说明] ${frameNote}`
+  const isCompact = options?.promptProfile === 'compact'
   const recentSource = isPublicComment
     ? []
-    : buildMemorySlidingWindow(history, { maxMessages: hasMediaContext ? 6 : 10, maxChars: 2500 }).windowMessages
+    : buildMemorySlidingWindow(history, { maxMessages: isCompact ? 6 : (hasMediaContext ? 6 : 10), maxChars: isCompact ? 900 : 2500 }).windowMessages
   const recent = recentSource.map((item) => ({
     role: item.role === 'me' ? 'assistant' : 'user',
     content: hasMediaContext ? item.text.slice(0, 160) : item.text,
@@ -1469,7 +1532,7 @@ function buildChatMessages(contact, incoming, media, mediaAnalysis = '', skills 
     : (hasMediaContext ? mediaText : current)
   const memoryBlock = isPublicComment ? '' : (options?.memoryBlock ?? contact?._memoryBlock ?? '')
   return [
-    { role: 'system', content: buildChatPrompt(contact, current, skills, { media: media ? { ...media, commentGrade: inferredCommentGrade } : media, mediaAnalysis: analysis, memoryBlock, isPublicComment, now: options?.now, disableJoke: options?.disableJoke, hardSignals: options?.hardSignals, emotionState: options?.emotionState, enablePiggyback: options?.enablePiggyback, moodLow: Boolean(options?.moodLow), pilotTopicWarmth: options?.pilotTopicWarmth || null, recentMediaStarts: options?.recentMediaStarts, hasMedia: hasMediaContext }) },
+    { role: 'system', content: buildChatPrompt(contact, current, skills, { media: media ? { ...media, commentGrade: inferredCommentGrade } : media, mediaAnalysis: analysis, memoryBlock, isPublicComment, now: options?.now, disableJoke: options?.disableJoke, hardSignals: options?.hardSignals, emotionState: options?.emotionState, enablePiggyback: options?.enablePiggyback, moodLow: Boolean(options?.moodLow), pilotTopicWarmth: options?.pilotTopicWarmth || null, recentMediaStarts: options?.recentMediaStarts, hasMedia: hasMediaContext, promptProfile: options?.promptProfile || 'full' }) },
     ...recent,
     { role: 'user', content },
   ]
@@ -5215,6 +5278,12 @@ class AiService {
     }
     const recentMediaReplies = (!publicComment && contact?.name) ? this.readRecentMediaReplies(contact, 8) : []
     const recentMediaStarts = [...new Set(recentMediaReplies.map((s) => stripReplyPunctuation(s).slice(0, 6)).filter(Boolean))].slice(-5)
+    const analysisModelForProfile = config.settings?.analysisModel || ''
+    const primaryActiveModel = (configuredProviders || [])[0]?.model || analysisModelForProfile
+    const promptProfile = shouldUseCompactPrompt(
+      { promptProfile: config.settings?.promptProfile || 'auto', analysisModel: analysisModelForProfile },
+      primaryActiveModel,
+    ) ? 'compact' : 'full'
     const promptOpts = {
       memoryBlock,
       isPublicComment: publicComment,
@@ -5230,6 +5299,7 @@ class AiService {
       commentGrade: commentGradeInfo.grade,
       commentSummary: commentGradeInfo.summary || '',
       recentMediaStarts,
+      promptProfile,
       ...(pilotCtx ? { pilotTopicWarmth: pilotCtx } : {}),
     }
     const messages = buildChatMessages(contactWithTone, incoming, genMedia, mediaAnalysis.text, config.aiSkills || [], promptOpts)
@@ -7932,6 +8002,8 @@ module.exports = {
   analyzeLanguageStyle,
   buildChatMessages,
   buildChatPrompt,
+  buildCompactChatPrompt,
+  shouldUseCompactPrompt,
   buildCompanionPrompt,
   buildLearningProfile,
   buildMediaAnalysisPrompt,
