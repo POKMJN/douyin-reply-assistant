@@ -67,7 +67,7 @@ test('2. G 回归用例：2026-12-04 21:16 她说「明天去，今天去体检�
   const dir = makeTempDir()
   try {
     const storage = new JsonStorage(dir)
-    storage.update({ providers: makeProviders() })
+    storage.update({ providers: makeProviders(), settings: { ...storage.get().settings, topicWarmth: { enabled: true, pilotContacts: [PILOT_NAME] } } })
     const sparkPrompts = []
     const ai = new AiService(storage, {
       memoryDir: path.join(dir, 'mem'),
@@ -146,7 +146,7 @@ test('3. 正确使用「昨天」放行；错误使用「上次」自动改写�
   const dir = makeTempDir()
   try {
     const storage = new JsonStorage(dir)
-    storage.update({ providers: makeProviders(), settings: { ...storage.get().settings, twoMessageChance: 0 } })
+    storage.update({ providers: makeProviders(), settings: { ...storage.get().settings, twoMessageChance: 0, topicWarmth: { enabled: true, pilotContacts: [PILOT_NAME] } } })
     const capturedPrompts = []
     const ai = new AiService(storage, {
       memoryDir: path.join(dir, 'mem'),

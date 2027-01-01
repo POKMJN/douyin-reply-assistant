@@ -1,4 +1,23 @@
-﻿## 抖音回复助手 v1.3.8（续火花守卫封顶回退：拦截不再无限重试，封顶回退轮换兜底问候）
+﻿## 抖音回复助手 v2.1.0（收拢 Git 主线、修复数据覆盖与日志膨胀、全量单测归零失败）
+
+### 本版修复
+- **收拢唯一源码与版本号对齐**：以远端 `origin/main`（v1.3.8 / `ef7dcf1`）为基准恢复单一 Git 主线，统一升级版本号至 **`2.1.0`**（高于历史 `v1.3.x` 与 `v2.0.0` 标签，确保旧版客户端均可正常检测到更新）。
+- **修复 `lastSeenPairs` 被覆盖 Bug**（`electron/storage.cjs:206`）：修正迁移逻辑中将 `saved.lastSeenPairs` 错写成 `saved.lastSentPairs` 的严重笔误，避免重启后已读对列表被静默清空或覆盖；新增 `tests/54-v210-fixes.test.cjs` 回归锁定。
+- **修复 `boot.log` 无限膨胀与硬编码路径**（`electron/main.cjs`）：移除硬编码 `<LEGACY_DIR>\boot.log` / `<LEGACY_DIR>\main-error.log` 及每 2 秒同步 `HEARTBEAT` 写入；改为写入 `userData` 并增加 **5 MB 自动轮转（保留 1 份 `.old`）**，并在退出时清理定时器。
+- **清理硬编码试点昵称**（`electron/storage.cjs`、`electron/topic-warmth.cjs`）：`settings.topicWarmth.pilotContacts` 默认改为空数组 `[]`（保留已有用户显式配置）。
+- **修复全部 3 个既有失败单测 + 对齐试点单测**：
+  - `tests/16-ui4a.test.cjs`：修复写死 `2026-12-01` 导致的跨年过期失败。
+  - `tests/04-draft-pipeline.test.cjs`：双消息测试显式指定 `modeOverride: 'full'` 并更新指令断言。
+  - `tests/14-gemini-memory.test.cjs`：对齐 `pricing.json` 现行 `gemini-3.8-flash` 视觉分析角色。
+  - `tests/39, 41, 42, 45, 49, 50`：显式传入 `pilotContacts`（不再依赖硬编码默认昵称）。
+
+### 验收数据
+- 桌面端全量单元测试（`tests/01..25 + 39..54`）：**327 / 327 通过，0 失败**。
+- 构建产物 `resources/app.asar` 排除 `server/`、`web/`、`deploy/`；Windows 安装包使用 Inno Setup 6 构建，内含完整 Electron 运行时、v2.1.0 `app.asar` 与 `app.asar.unpacked/vendor`（ffmpeg、sherpa-onnx、paraformer 模型）。
+
+---
+
+## 抖音回复助手 v1.3.8（续火花守卫封顶回退：拦截不再无限重试，封顶回退轮换兜底问候）
 
 > 本版已于 2027-01-01 部署到桌面版生产（app.asar SHA256：9C9AE761…EB71），接替 v1.3.7（34911140…CC9E）。起因是当天 08:00 续火花轮次中，测试联系人A的文案被时间线守卫连续拦截（GLM 反复生成「今天入职，感觉怎么样呀？」类旧事当新事文案），引擎每分钟整轮重烧模型调用、迟迟发不出去，直到 08:48 才发出一条。
 

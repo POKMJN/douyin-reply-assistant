@@ -439,7 +439,7 @@ test('7. E2 合并预算再生一次：timeline_guard 与 E1 触发再生一次�
     const storage = new JsonStorage(dir)
     storage.update({
       providers: [HYDROGEN],
-      settings: { defaultReplyMode: 'economy', twoMessageChance: 1, videoAnalysisFirst: false },
+      settings: { defaultReplyMode: 'economy', twoMessageChance: 1, videoAnalysisFirst: false, topicWarmth: { enabled: true, pilotContacts: [PILOT_NAME] } },
     })
 
     // 场景 A：第 1 次被 timeline_guard（removed_answered_question）拦截 -> 第 2 次带纠偏成功发出

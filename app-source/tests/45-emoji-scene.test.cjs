@@ -68,7 +68,7 @@ test('3. 源码与 prompt 组装：清除「纯文字聊天」，draft 在允许
     const storage = new JsonStorage(dir)
     storage.update({
       providers: makeProviders(),
-      settings: { ...storage.get().settings, twoMessageChance: 0 },
+      settings: { ...storage.get().settings, twoMessageChance: 0, topicWarmth: { enabled: true, pilotContacts: [PILOT_NAME] } },
     })
 
     const captured = { drafts: [], sparks: [] }

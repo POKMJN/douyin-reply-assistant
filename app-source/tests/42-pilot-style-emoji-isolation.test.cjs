@@ -24,16 +24,16 @@ function makeProviders() {
   ]
 }
 
-test('1. package.json 版本为 1.3.8，settings.topicWarmth 默认值与设置页开关齐全', () => {
+test('1. package.json 版本为 2.1.0，settings.topicWarmth 默认为空名单且设置页开关齐全', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
-  assert.equal(pkg.version, '1.3.8')
+  assert.equal(pkg.version, '2.1.0')
   assert.equal(defaults.settings.topicWarmth.enabled, true)
-  assert.deepEqual(defaults.settings.topicWarmth.pilotContacts, [PILOT_NAME])
+  assert.deepEqual(defaults.settings.topicWarmth.pilotContacts, [])
   assert.equal(defaults.settings.topicWarmth.pilotStartDate, '2026-12-08')
 
   const migrated = migrateLegacy({ settings: { topicWarmth: { enabled: false } } })
   assert.equal(migrated.settings.topicWarmth.enabled, false)
-  assert.deepEqual(migrated.settings.topicWarmth.pilotContacts, [PILOT_NAME])
+  assert.deepEqual(migrated.settings.topicWarmth.pilotContacts, [])
 
   const settingsJs = fs.readFileSync(path.join(ROOT, 'src', 'renderer', 'views', 'settings.js'), 'utf8')
   assert.ok(settingsJs.includes('data-path="settings.topicWarmth.enabled"'), '设置页必须提供总开关')
@@ -47,7 +47,7 @@ test('2. Emoji 硬闸：每周纯 Emoji <=2 次；第 3 次提示关闭且生成
     const storage = new JsonStorage(dir)
     storage.update({
       providers: makeProviders(),
-      settings: { ...storage.get().settings, twoMessageChance: 0 },
+      settings: { ...storage.get().settings, twoMessageChance: 0, topicWarmth: { enabled: true, pilotContacts: [PILOT_NAME] } },
     })
 
     let mode = 'pure_emoji'
@@ -130,7 +130,7 @@ test('3. mood:low 时 Emoji 全关且风格块不得覆盖 mood-gate 规则；�
     const storage = new JsonStorage(dir)
     storage.update({
       providers: makeProviders(),
-      settings: { ...storage.get().settings, moodLowTest: { enabled: true }, twoMessageChance: 0 },
+      settings: { ...storage.get().settings, moodLowTest: { enabled: true }, twoMessageChance: 0, topicWarmth: { enabled: true, pilotContacts: [PILOT_NAME] } },
     })
 
     const capturedPrompts = []

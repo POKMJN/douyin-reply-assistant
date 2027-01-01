@@ -57,7 +57,7 @@ const defaults = {
     moodLowTest: { enabled: true },
     topicWarmth: {
       enabled: true,
-      pilotContacts: ['测试联系人A'],
+      pilotContacts: [],
       pilotStartDate: '2026-12-08',
     },
   },
@@ -203,7 +203,7 @@ function migrateLegacy(input) {
     costLedger: isPlainObject(saved.costLedger) ? { ...emptyCostLedger(), ...saved.costLedger } : emptyCostLedger(),
     dailyQuotaMeta: isPlainObject(saved.dailyQuotaMeta) ? { date: String(saved.dailyQuotaMeta.date || ''), lastResetAt: String(saved.dailyQuotaMeta.lastResetAt || '') } : { date: '', lastResetAt: '' },
     yesterdaySummary: isPlainObject(saved.yesterdaySummary) ? { ...saved.yesterdaySummary } : null,
-    lastSeenPairs: Array.isArray(saved.lastSeenPairs) ? saved.lastSentPairs : [],
+    lastSeenPairs: Array.isArray(saved.lastSeenPairs) ? saved.lastSeenPairs : [],
     lastSentPairs: Array.isArray(saved.lastSentPairs) ? saved.lastSentPairs : [],
     fallbackGreetingLedger: Array.isArray(saved.fallbackGreetingLedger) ? saved.fallbackGreetingLedger.slice(-200) : [],
     sparkSentLedger: Array.isArray(saved.sparkSentLedger) ? saved.sparkSentLedger.slice(-200) : [],

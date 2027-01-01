@@ -1,9 +1,9 @@
 #define MyAppName "抖音回复助手"
 #ifndef MyAppVersion
-#define MyAppVersion "1.3.3"
+#define MyAppVersion "2.1.0"
 #endif
 #ifndef MyAppVersionInfo
-#define MyAppVersionInfo "1.3.3.0"
+#define MyAppVersionInfo "2.1.0.0"
 #endif
 #define MyAppPublisher "抖音回复助手"
 #define MyAppExeName "抖音回复助手.exe"

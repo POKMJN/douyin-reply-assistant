@@ -1,9 +1,9 @@
 // 话题冷暖判定 + 素材清洗溯源 + 试点风格/Emoji 门控模块（纯规则，零模型调用，零 Electron/网络依赖）。
-// 仅对试点联系人（settings.topicWarmth.pilotContacts，默认 ['测试联系人A']）生效；
+// 仅对试点联系人（settings.topicWarmth.pilotContacts，默认为空数组）生效；
 // 非试点联系人直接返回 null，调用方不得因此改变任何行为。
 
 const DAY_MS = 24 * 60 * 60 * 1000
-const DEFAULT_PILOT_CONTACTS = Object.freeze(['测试联系人A'])
+const DEFAULT_PILOT_CONTACTS = Object.freeze([])
 const PILOT_START_DATE = '2026-12-08'
 const MATERIAL_COOLDOWN_DAYS = 14
 const PENDING_EXPIRE_MS = 48 * 60 * 60 * 1000

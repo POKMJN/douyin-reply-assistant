@@ -71,7 +71,7 @@ test('isEmptyOrTooShortReply：识别空串、纯标点、纯表情、残缺标�
   assert.equal(isEmptyOrTooShortReply('哈哈笑死我了', { minChars: 2, minChinese: 2 }), false)
 })
 
-test('带图空回复降级：gemini-4-hydrogen 看图返回空内容时自动切换 gemini-3.8-flash 出稿', async () => {
+test('带图空回复降级：gemini-3.8-flash 视觉分析返回空内容时自动切换 gemini-4-hydrogen 出稿', async () => {
   providerCooldowns.clear()
   const calls = []
   const storage = createMemoryStorage({
@@ -83,12 +83,12 @@ test('带图空回复降级：gemini-4-hydrogen 看图返回空内容时自动�
     const isAnalysis = String(parsed.messages?.[0]?.content || '').includes('先理解一条抖音私信')
     calls.push({ model: parsed.model, isAnalysis })
     if (parsed.model === 'gemini-4-hydrogen') {
-      return { choices: [{ message: { content: '' } }] }
+      return { choices: [{ message: { content: '看得我都笑了，橘猫霸占键盘不让干活呢' } }] }
     }
     if (isAnalysis) {
       return { choices: [{ message: { content: '【内容类型】搞笑日常。橘猫趴在键盘上不让主人工作。\n话题记录：橘猫霸占键盘' } }] }
     }
-    return { choices: [{ message: { content: '看得我都笑了，橘猫霸占键盘不让干活呢' } }] }
+    return { choices: [{ message: { content: '' } }] }
   }
   const ai = new AiService(storage, { transport })
   const res = await ai.draft({
@@ -97,10 +97,10 @@ test('带图空回复降级：gemini-4-hydrogen 看图返回空内容时自动�
     videoFrames: { frames: [SAMPLE_FRAME], mediaKind: 'video', detectedVideo: true, videoReady: true, decodedVideoFrames: 1 },
   })
   assert.equal(res.ok, true)
-  assert.equal(res.model, 'gemini-3.8-flash')
+  assert.equal(res.model, 'gemini-4-hydrogen')
   assert.ok(res.text.includes('橘猫'))
-  assert.ok(calls.some((c) => c.model === 'gemini-4-hydrogen' && c.isAnalysis))
-  assert.ok(calls.some((c) => c.model === 'gemini-3.8-flash'))
+  assert.ok(calls.some((c) => c.model === 'gemini-3.8-flash' && c.isAnalysis))
+  assert.ok(calls.some((c) => c.model === 'gemini-4-hydrogen' && !c.isAnalysis))
   providerCooldowns.clear()
 })
 

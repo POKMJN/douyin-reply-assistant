@@ -254,9 +254,9 @@ test('soak 回归：全部是弱模型时仍允许兜底生成', async () => {
 })
 
 test('双消息：概率命中时补一条不重复的随口话', async () => {
-  const contact = makeContact()
+  const contact = makeContact({ profile: { relationship: '大学同学', modeOverride: 'full' } })
   const storage = createMemoryStorage({ providers: [PROVIDER], contacts: [contact] })
-  storage.update({ settings: { ...storage.get().settings, twoMessageChance: 1 } })
+  storage.update({ settings: { ...storage.get().settings, defaultReplyMode: 'full', twoMessageChance: 1 } })
   const bodies = []
   const transport = async (url, options, body) => {
     const parsed = JSON.parse(String(body))
@@ -267,7 +267,7 @@ test('双消息：概率命中时补一条不重复的随口话', async () => {
   const result = await ai.draft({ contact, incoming: '在干嘛' })
   assert.equal(result.text, '刚睡醒哈哈')
   assert.equal(result.text2, '你呢你呢', '应生成第二条随口话')
-  assert.ok(String(bodies[1]).includes('再补一条更短'), '补充调用应带双消息指令')
+  assert.ok(String(bodies[1]).includes('随口补一句'), '补充调用应带双消息指令')
 })
 
 test('双消息：概率未命中时不生成第二条', async () => {
@@ -282,9 +282,9 @@ test('双消息：概率未命中时不生成第二条', async () => {
 })
 
 test('双消息：第二条质检不过时静默放弃，不影响首条', async () => {
-  const contact = makeContact()
+  const contact = makeContact({ profile: { relationship: '大学同学', modeOverride: 'full' } })
   const storage = createMemoryStorage({ providers: [PROVIDER], contacts: [contact] })
-  storage.update({ settings: { ...storage.get().settings, twoMessageChance: 1 } })
+  storage.update({ settings: { ...storage.get().settings, defaultReplyMode: 'full', twoMessageChance: 1 } })
   const replies = ['刚睡醒哈哈', '我们需要生成一条消息，要求是简短口语化']
   let n = 0
   const ai = new AiService(storage, { transport: async () => ({ choices: [{ message: { content: replies[Math.min(n++, 1)] } }] }) })

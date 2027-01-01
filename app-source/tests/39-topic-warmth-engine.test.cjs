@@ -45,9 +45,11 @@ test('1. S1 单独出现不计为有效信号；须与 S3/S4/S5 至少一个同�
     { role: 'contact', text: '哪家呀？', at: new Date(now - 2 * 60000).toISOString() },
   ]
 
+  const pilotSettings = { topicWarmth: { enabled: true, pilotContacts: [PILOT_NAME] } }
   const soloS1 = evaluateTopicWarmth({
     contact: { name: PILOT_NAME },
     messages: [...priorLong, ...recentShortWithQuestions],
+    settings: pilotSettings,
     now,
   })
   assert.equal(soloS1.rawSignals.s1Raw, true, '应检测到长度骤降 raw S1')
@@ -66,6 +68,7 @@ test('1. S1 单独出现不计为有效信号；须与 S3/S4/S5 至少一个同�
   const pairedS1 = evaluateTopicWarmth({
     contact: { name: PILOT_NAME },
     messages: [...priorLong, ...recentShortNoQuestions],
+    settings: pilotSettings,
     now,
   })
   assert.equal(pairedS1.signals.includes('S1'), true, 'S1+S3 同时成立时 S1 计入')
@@ -77,6 +80,7 @@ test('2. S2 回得变慢（有基线拉长>=2倍 & 无基线 >60min vs <15min）
   const now = new Date('2026-12-08T18:00:00+08:00').getTime()
 
   // 无基线时：此前 <15 分钟，本次 >60 分钟 -> S2 成立
+  const pilotSettings = { topicWarmth: { enabled: true, pilotContacts: [PILOT_NAME] } }
   const s2NoBaseline = evaluateTopicWarmth({
     contact: { name: PILOT_NAME },
     messages: [
@@ -85,6 +89,7 @@ test('2. S2 回得变慢（有基线拉长>=2倍 & 无基线 >60min vs <15min）
       { role: 'me', text: '路上冷不冷', at: new Date(now - 90 * 60000).toISOString() },
       { role: 'contact', text: '还行不冷', at: new Date(now - 10 * 60000).toISOString() }, // 80 min
     ],
+    settings: pilotSettings,
     now,
   })
   assert.equal(s2NoBaseline.signals.includes('S2'), true)
@@ -98,6 +103,7 @@ test('2. S2 回得变慢（有基线拉长>=2倍 & 无基线 >60min vs <15min）
       { role: 'contact', text: '买了一点零食', at: new Date(now - 5 * 60000).toISOString() },
     ],
     styleBaseline: { avgReplyIntervalMs: 10 * 60000 },
+    settings: pilotSettings,
     now,
   })
   assert.equal(s2WithBaseline.signals.includes('S2'), true)
@@ -112,6 +118,7 @@ test('2. S2 回得变慢（有基线拉长>=2倍 & 无基线 >60min vs <15min）
       { role: 'contact', text: '跟大学同学去吃了顿铜锅涮肉，你呢？', at: '2026-12-08T12:35:00+08:00' },
     ],
     now: new Date('2026-12-08T12:40:00+08:00').getTime(),
+    settings: pilotSettings,
   })
   assert.equal(morningExcluded.excludedMorningCount, 2)
   assert.equal(morningExcluded.verdict, 'hot')
@@ -127,6 +134,7 @@ test('2. S2 回得变慢（有基线拉长>=2倍 & 无基线 >60min vs <15min）
       { role: 'me', text: '降温别感冒', at: new Date(now - 15 * 60000).toISOString() },
       { role: 'contact', text: '那行吧', at: new Date(now - 2 * 60000).toISOString() },
     ],
+    settings: pilotSettings,
     now,
   })
   assert.equal(coldLoopRes.signals.includes('S3'), true)
@@ -145,6 +153,7 @@ test('2. S2 回得变慢（有基线拉长>=2倍 & 无基线 >60min vs <15min）
       { role: 'me', text: '早上吃饭了没', at: new Date(now - 3600000).toISOString() },
       { role: 'contact', text: '[早上好]', at: new Date(now - 60000).toISOString() },
     ],
+    settings: pilotSettings,
     now,
   })
   assert.equal(consecutiveGreetings.signals.includes('S5'), true)
@@ -159,7 +168,7 @@ test('3. 每天最多换话题 1 次、触发点 B 不追发与次日续火花�
     const storage = new JsonStorage(dir)
     storage.update({
       providers: makeProviders(),
-      settings: { ...storage.get().settings, twoMessageChance: 1 },
+      settings: { ...storage.get().settings, twoMessageChance: 1, topicWarmth: { enabled: true, pilotContacts: [PILOT_NAME] } },
     })
 
     const capturedPrompts = []
@@ -269,7 +278,7 @@ test('3. 每天最多换话题 1 次、触发点 B 不追发与次日续火花�
     const warmPromptDir = makeTempDir()
     try {
       const st2 = new JsonStorage(warmPromptDir)
-      st2.update({ providers: makeProviders(), settings: { ...st2.get().settings, twoMessageChance: 0 } })
+      st2.update({ providers: makeProviders(), settings: { ...st2.get().settings, twoMessageChance: 0, topicWarmth: { enabled: true, pilotContacts: [PILOT_NAME] } } })
       const prompts = []
       const ai2 = new AiService(st2, {
         memoryDir: path.join(warmPromptDir, 'mem'),
@@ -330,6 +339,7 @@ test('3. 每天最多换话题 1 次、触发点 B 不追发与次日续火花�
         { role: 'me', text: '加班吗', at: new Date(day1 - 20 * 60000).toISOString() },
         { role: 'contact', text: '刚和朋友去逛街买了件羽绒服，你那边今天冷吗？', at: new Date(day1 - 5 * 60000).toISOString() },
       ],
+      settings: { topicWarmth: { enabled: true, pilotContacts: [PILOT_NAME] } },
       now: day1,
     })
     assert.equal(windowCheck.windowRoundsCount, 1)

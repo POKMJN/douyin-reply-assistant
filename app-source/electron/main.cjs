@@ -15,16 +15,25 @@ const {
 const { performDailyReset } = require('./daily-reset.cjs')
 const { createProactiveHandlers } = require('./proactive-ipc.cjs')
 
-// 试运行 / 隔离模式开关：设置独立 userData 且不读写 <LEGACY_DIR>\boot.log、不修改开机自启与协议注册
+// 试运行 / 隔离模式开关：设置独立 userData 且不修改开机自启与协议注册
 const cliUserDataArg = process.argv.find((a) => typeof a === 'string' && a.startsWith('--user-data-dir='))
 const customUserData = process.env.DRA_USER_DATA || (cliUserDataArg ? cliUserDataArg.slice('--user-data-dir='.length) : '')
 const isTrialMode = process.env.DRA_TRIAL_MODE === '1' || process.argv.includes('--trial')
 if (customUserData) {
   app.setPath('userData', path.resolve(customUserData))
 }
-const bootLogPath = isTrialMode ? path.join(app.getPath('userData'), 'trial-boot.log') : '<LEGACY_DIR>\\boot.log'
+const BOOT_LOG_MAX_BYTES = 5 * 1024 * 1024
+const bootLogPath = path.join(app.getPath('userData'), isTrialMode ? 'trial-boot.log' : 'boot.log')
+const mainErrorLogPath = path.join(app.getPath('userData'), 'main-error.log')
 const appendBootLog = (line) => {
-  try { fs.appendFileSync(bootLogPath, line) } catch {}
+  try {
+    if (fs.existsSync(bootLogPath) && fs.statSync(bootLogPath).size >= BOOT_LOG_MAX_BYTES) {
+      const oldPath = `${bootLogPath}.old`
+      try { if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath) } catch {}
+      fs.renameSync(bootLogPath, oldPath)
+    }
+    fs.appendFileSync(bootLogPath, line)
+  } catch {}
 }
 appendBootLog(`\n[${new Date().toISOString()}] === PROCESS START argv=${JSON.stringify(process.argv)} pid=${process.pid} trial=${isTrialMode} ===\n`)
 const { JsonStorage, normalizeContact } = require('./storage.cjs')
@@ -43,6 +52,8 @@ const services = new Map()
 let isQuitting = false
 let ownsBytedanceProtocol = false
 let midnightResetTimer = null
+let trimStartupTimer = null
+let trimIntervalTimer = null
 let latestTrayMenuModel = null
 const notificationCoordinator = createNotificationCoordinator()
 const knownDraftIdsByAccount = new Map()
@@ -456,7 +467,7 @@ function createTray() {
   } catch (trayErr) {
     if (!isTrialMode) {
       try {
-        fs.appendFileSync('<LEGACY_DIR>\\main-error.log', `[${new Date().toISOString()}] createTray error: ${trayErr?.stack || trayErr}\n`)
+        fs.appendFileSync(mainErrorLogPath, `[${new Date().toISOString()}] createTray error: ${trayErr?.stack || trayErr}\n`)
       } catch {}
     }
   }
@@ -575,6 +586,14 @@ function scheduleMidnightResetTimer() {
   if (midnightResetTimer) {
     clearTimeout(midnightResetTimer)
     midnightResetTimer = null
+  }
+  if (trimStartupTimer) {
+    clearTimeout(trimStartupTimer)
+    trimStartupTimer = null
+  }
+  if (trimIntervalTimer) {
+    clearInterval(trimIntervalTimer)
+    trimIntervalTimer = null
   }
   const delayMs = computeNextMidnightDelayMs(Date.now())
   midnightResetTimer = setTimeout(() => {
@@ -1085,16 +1104,9 @@ app.whenReady().then(() => {
   createTray()
   appendBootLog(`[${new Date().toISOString()}] window and tray created, windows=${BrowserWindow.getAllWindows().length}\n`)
 
-  // 开启心跳日志（试运行跳过高频写盘）
-  if (!isTrialMode) {
-    setInterval(() => {
-      appendBootLog(`[${new Date().toISOString()}] HEARTBEAT pid=${process.pid} windows=${BrowserWindow.getAllWindows().length}\n`)
-    }, 2000)
-  }
-
   // 定时执行轻量工作集修剪（启动 30 秒后首跑，之后每 15 分钟一次，配合 global.gc 保持低内存常驻）
-  setTimeout(trimAppWorkingSet, 30000)
-  setInterval(trimAppWorkingSet, 15 * 60 * 1000)
+  trimStartupTimer = setTimeout(trimAppWorkingSet, 30000)
+  trimIntervalTimer = setInterval(trimAppWorkingSet, 15 * 60 * 1000)
   // 启动时执行一次幂等跨日检查，并挂「距次日 00:00:02」一次性定时器（与 worker 每轮 localDateKey 双保险）
   runDailyResetAll()
   scheduleMidnightResetTimer()
@@ -1114,6 +1126,14 @@ app.on('before-quit', async () => {
   if (midnightResetTimer) {
     clearTimeout(midnightResetTimer)
     midnightResetTimer = null
+  }
+  if (trimStartupTimer) {
+    clearTimeout(trimStartupTimer)
+    trimStartupTimer = null
+  }
+  if (trimIntervalTimer) {
+    clearInterval(trimIntervalTimer)
+    trimIntervalTimer = null
   }
   for (const entry of services.values()) {
     try { await entry.douyin?.destroy() } catch { /* ignore quit-time errors */ }

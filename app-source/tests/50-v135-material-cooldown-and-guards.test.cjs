@@ -125,6 +125,7 @@ test('3. 素材枯竭不换话题；hot + 贴纸/收尾信号不强制换话题'
   const now = new Date('2026-12-23T09:00:00+08:00').getTime()
 
   // hot + 贴纸/收尾消息
+  const pilotSettings = { topicWarmth: { enabled: true, pilotContacts: [PILOT_NAME] } }
   const hotWithSticker = evaluateTopicWarmth({
     contact: { name: PILOT_NAME },
     messages: [
@@ -138,6 +139,7 @@ test('3. 素材枯竭不换话题；hot + 贴纸/收尾信号不强制换话题'
         { id: 'm1', text: '关系：朋友', deliveredAt: new Date(now - 3 * DAY_MS).toISOString(), caught: false },
       ],
     },
+    settings: pilotSettings,
     now,
   })
   assert.equal(hotWithSticker.verdict, 'hot')
@@ -150,6 +152,7 @@ test('3. 素材枯竭不换话题；hot + 贴纸/收尾信号不强制换话题'
       { role: 'me', text: '明天有空一起吃面吗？', at: new Date(now - 5 * 60000).toISOString() },
       { role: 'contact', text: '先这样吧', at: new Date(now - 1 * 60000).toISOString() },
     ],
+    settings: pilotSettings,
     now,
   })
   assert.equal(warmClosing.unreceivedPrevious, false, '贴纸/收尾信号不得直接判未接住')
@@ -369,7 +372,7 @@ test('7. 可观测性：ai_draft 日志包含 selectedMaterial 与 memoryBlockIt
     const storage = new JsonStorage(dir)
     storage.update({
       providers: makeProviders(),
-      settings: { ...storage.get().settings, twoMessageChance: 0 },
+      settings: { ...storage.get().settings, twoMessageChance: 0, topicWarmth: { enabled: true, pilotContacts: [PILOT_NAME] } },
     })
     const ai = new AiService(storage, {
       memoryDir: path.join(dir, 'mem'),

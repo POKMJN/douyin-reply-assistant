@@ -212,7 +212,7 @@ test('抑制表写入与命中：落盘结构、30天命中、换措辞同锚点
   const dir = makeTempDir()
   try {
     const storage = new JsonStorage(dir)
-    const now = new Date('2026-12-01T10:00:00.000Z').getTime()
+    const now = Date.now()
 
     // 忽略钩子 1：写入 state.json dismissedHooks
     const res1 = recordDismissedHook(storage.get(), {
