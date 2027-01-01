@@ -72,6 +72,7 @@ function refreshDynamic() {
     patchContainer('contact-list-scroll', contactListItems())
     const contact = (S.data.contacts || []).find((c) => c.name === S.selected)
     patchSlot('chat-header-status', chatHeaderStatusHtml(contact))
+    patchSlot('chat-stream-box', chatStreamHtml(contact))
     patchSlot('chat-composer-status', chatComposerStatusHtml(contact))
     patchContainer('memory-drawer-body', memoryDrawerBodyHtml(contact))
     const mem = getContactMemorySync(contact)
@@ -83,7 +84,7 @@ function refreshDynamic() {
     const aiBtn = document.getElementById('chat-ai-draft-btn')
     if (aiBtn) aiBtn.disabled = !contact || tripped || blocked || globalPaused || !(S.data.providers || []).length
     const hint = document.getElementById('manual-hint')
-    if (hint && contact) hint.textContent = contact.preview ? `对方最近：${String(contact.preview).slice(0, 36)}` : ''
+    if (hint && contact) hint.textContent = formatLatestPreviewHint(contact)
     syncResponsiveDomClasses()
   } else if (S.section === 'drafts') {
     patchSlot('drafts-tabs-header', draftsTabsHeaderHtml())
@@ -255,6 +256,14 @@ const ACTIONS = {
     S.ttlStamp = Date.now()
     await loadContactMemory(name)
     render()
+    const stream = document.getElementById('chat-stream')
+    if (stream) stream.scrollTop = stream.scrollHeight
+  },
+  'chat-filter'({ filter }) {
+    S.chatFilter = filter === 'contact' || filter === 'me' ? filter : 'all'
+    render()
+    const stream = document.getElementById('chat-stream')
+    if (stream) stream.scrollTop = stream.scrollHeight
   },
   async 'cycle-theme'() {
     const order = ['auto', 'light', 'dark']

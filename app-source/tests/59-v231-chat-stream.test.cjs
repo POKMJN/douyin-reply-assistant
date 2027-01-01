@@ -1,0 +1,25 @@
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+
+const ROOT = path.resolve(__dirname, '..')
+
+test('v2.3.1: chat.js shows up to 60 messages, filter toolbar, incoming label, and fromMe-aware preview hint', () => {
+  const chatJs = fs.readFileSync(path.join(ROOT, 'src', 'renderer', 'views', 'chat.js'), 'utf8')
+  const mainJs = fs.readFileSync(path.join(ROOT, 'src', 'renderer', 'main.js'), 'utf8')
+  const distJs = fs.readFileSync(path.join(ROOT, 'dist', 'app.js'), 'utf8')
+  const css = fs.readFileSync(path.join(ROOT, 'src', 'renderer', 'styles', 'views.css'), 'utf8')
+
+  assert.ok(chatJs.includes('.slice(-60)'), '应展示最近 60 条而非 12 条')
+  assert.ok(chatJs.includes('function formatLatestPreviewHint('), '应使用区分我方/对方的预览提示函数')
+  assert.ok(chatJs.includes("contact.fromMe ? '我方最近：' : '对方最近：'"))
+  assert.ok(chatJs.includes('data-act="chat-filter"'))
+  assert.ok(chatJs.includes('同步聊天记录'))
+  assert.ok(chatJs.includes(": '对方'"))
+  assert.ok(mainJs.includes("patchSlot('chat-stream-box', chatStreamHtml(contact))"))
+  assert.ok(mainJs.includes('formatLatestPreviewHint(contact)'))
+  assert.ok(css.includes('.chat-stream-box'))
+  assert.ok(css.includes('.chat-stream-bar'))
+  assert.ok(distJs.includes('formatLatestPreviewHint'))
+})

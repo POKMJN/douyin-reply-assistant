@@ -1148,6 +1148,7 @@ data: null,
 status: { connected: false },
 selected: '',
 contactSearch: '',
+chatFilter: 'all', // 'all' | 'contact' | 'me'
 draftsTab: 'all', // 'all' | 'reply' | 'proactive'
 drawerOpen: true,
 overlayDrawerOpen: false,
@@ -2045,9 +2046,27 @@ return `
       </div>
     </div>`
 }
+function formatLatestPreviewHint(contact) {
+if (!contact) return ''
+const preview = String(contact.preview || '').trim()
+if (preview) {
+const label = contact.fromMe ? '我方最近：' : '对方最近：'
+return `${label}${preview.slice(0, 36)}`
+}
+const msgs = Array.isArray(contact.learning?.messages) ? contact.learning.messages : []
+const lastIn = [...msgs].reverse().find((m) => m && m.role !== 'me' && m.text)
+if (lastIn) return `对方最近：${String(lastIn.text).slice(0, 36)}`
+return ''
+}
 function chatStreamHtml(contact) {
 if (!contact) return ''
-const msgs = (contact.learning?.messages || []).slice(-12)
+const allMsgs = (contact.learning?.messages || []).slice(-60)
+const inCount = allMsgs.filter((m) => m && m.role !== 'me').length
+const outCount = allMsgs.length - inCount
+const filter = S.chatFilter === 'contact' || S.chatFilter === 'me' ? S.chatFilter : 'all'
+const msgs = filter === 'contact'
+? allMsgs.filter((m) => m && m.role !== 'me')
+: (filter === 'me' ? allMsgs.filter((m) => m && m.role === 'me') : allMsgs)
 const mem = getContactMemorySync(contact)
 const defaultModeLabel = ModeResolver.resolveEffectiveMode({
 budgetLevel: computeBudgetSnapshot(S.data).budgetLevel,
@@ -2055,21 +2074,38 @@ contactOverride: contact?.profile?.modeOverride || '',
 contactTier: mem?.relationship_tier || '',
 globalDefault: S.data.settings?.defaultReplyMode || 'economy',
 }).mode === 'full' ? '全面' : '经济'
-if (!msgs.length) return '<div class="chat-stream"><div class="muted" style="text-align:center;padding:12px">暂无学习到的历史消息，可点击右侧或上方手动发送</div></div>'
-return `<div class="chat-stream">
-    ${msgs.map((m) => {
+const barHtml = `<div class="chat-stream-bar">
+    <span class="muted tnum" style="font-size:11.5px">共 ${allMsgs.length} 条（对方 ${inCount} / 我方 ${outCount}）</span>
+    <span class="spacer"></span>
+    <button class="btn small chat-filter-btn${filter === 'all' ? ' is-active' : ''}" data-act="chat-filter" data-args='${esc(JSON.stringify({ filter: 'all' }))}'>全部</button>
+    <button class="btn small chat-filter-btn${filter === 'contact' ? ' is-active' : ''}" data-act="chat-filter" data-args='${esc(JSON.stringify({ filter: 'contact' }))}'>仅对方</button>
+    <button class="btn small chat-filter-btn${filter === 'me' ? ' is-active' : ''}" data-act="chat-filter" data-args='${esc(JSON.stringify({ filter: 'me' }))}'>仅我方</button>
+    <button class="btn small" data-act="learn-contact" data-args='${esc(JSON.stringify({ name: contact.name }))}'>同步聊天记录</button>
+  </div>`
+let bodyHtml = ''
+if (!allMsgs.length) {
+bodyHtml = '<div class="muted" style="text-align:center;padding:18px 12px">暂无已记录的历史消息，可点上方「同步聊天记录」拉取抖音对话</div>'
+} else if (!msgs.length && filter === 'contact') {
+bodyHtml = '<div class="muted" style="text-align:center;padding:18px 12px">暂无已抓取的对方消息，可点上方「同步聊天记录」拉取抖音对话</div>'
+} else if (!msgs.length) {
+bodyHtml = '<div class="muted" style="text-align:center;padding:18px 12px">当前筛选下暂无消息</div>'
+} else {
+bodyHtml = msgs.map((m) => {
 const isMe = m.role === 'me'
 const modeText = m.effectiveMode === 'full' ? '全面' : m.effectiveMode === 'economy' ? '经济' : defaultModeLabel
 const tierText = m.mediaTier ? ` · ${esc(m.mediaTier)}` : ''
 const sourceText = m.modeSource === 'contact' ? ' · 联系人' : (m.modeSource === 'budget' ? ' · 预算强制' : '')
 const moodText = m.mood === 'low' ? ' · mood:low' : ''
-const trace = isMe ? `${m.model ? esc(m.model) : '我方'} · ${esc(modeText)}${tierText}${sourceText}${moodText}` : ''
+const trace = isMe
+? `${m.model ? esc(m.model) : '我方'} · ${esc(modeText)}${tierText}${sourceText}${moodText}`
+: '对方'
 return `<div class="msg-bubble ${isMe ? 'out' : 'in'}">
         <div>${esc(m.text || '')}</div>
-        ${(m.at || trace) ? `<div class="msg-meta tnum">${trace ? `${trace} · ` : ''}${fmtShortTime(m.at)}</div>` : ''}
+        <div class="msg-meta tnum">${trace}${m.at ? ` · ${fmtShortTime(m.at)}` : ''}</div>
       </div>`
-}).join('')}
-  </div>`
+}).join('')
+}
+return `<div class="chat-stream-box" id="chat-stream-box">${barHtml}<div class="chat-stream" id="chat-stream">${bodyHtml}</div></div>`
 }
 function contactProfilePanelHtml(contact) {
 if (!contact || !S.profileEditing) return ''
@@ -2161,7 +2197,7 @@ return `<div class="chat-split">
           <div class="row" style="margin-top:8px">
             <button class="btn primary" id="chat-send-btn" data-act="manual-send" ${sendDisabled ? 'disabled' : ''}>发送</button>
             <button class="btn" id="chat-ai-draft-btn" data-act="ai-draft" ${draftDisabled ? 'disabled' : ''}>AI 拟回复</button>
-            <span class="muted" id="manual-hint">${contact.preview ? `对方最近：${esc(String(contact.preview).slice(0, 36))}` : ''}</span>
+            <span class="muted" id="manual-hint">${esc(formatLatestPreviewHint(contact))}</span>
           </div>
         </div>` : '<div class="panel"><div class="empty">从左侧选择一个联系人</div></div>'}
     </div>
@@ -3001,6 +3037,7 @@ if (searchEl) S.contactSearch = searchEl.value
 patchContainer('contact-list-scroll', contactListItems())
 const contact = (S.data.contacts || []).find((c) => c.name === S.selected)
 patchSlot('chat-header-status', chatHeaderStatusHtml(contact))
+patchSlot('chat-stream-box', chatStreamHtml(contact))
 patchSlot('chat-composer-status', chatComposerStatusHtml(contact))
 patchContainer('memory-drawer-body', memoryDrawerBodyHtml(contact))
 const mem = getContactMemorySync(contact)
@@ -3012,7 +3049,7 @@ if (sendBtn) sendBtn.disabled = !contact || blocked || globalPaused
 const aiBtn = document.getElementById('chat-ai-draft-btn')
 if (aiBtn) aiBtn.disabled = !contact || tripped || blocked || globalPaused || !(S.data.providers || []).length
 const hint = document.getElementById('manual-hint')
-if (hint && contact) hint.textContent = contact.preview ? `对方最近：${String(contact.preview).slice(0, 36)}` : ''
+if (hint && contact) hint.textContent = formatLatestPreviewHint(contact)
 syncResponsiveDomClasses()
 } else if (S.section === 'drafts') {
 patchSlot('drafts-tabs-header', draftsTabsHeaderHtml())
@@ -3176,6 +3213,14 @@ S.selected = name
 S.ttlStamp = Date.now()
 await loadContactMemory(name)
 render()
+const stream = document.getElementById('chat-stream')
+if (stream) stream.scrollTop = stream.scrollHeight
+},
+'chat-filter'({ filter }) {
+S.chatFilter = filter === 'contact' || filter === 'me' ? filter : 'all'
+render()
+const stream = document.getElementById('chat-stream')
+if (stream) stream.scrollTop = stream.scrollHeight
 },
 async 'cycle-theme'() {
 const order = ['auto', 'light', 'dark']

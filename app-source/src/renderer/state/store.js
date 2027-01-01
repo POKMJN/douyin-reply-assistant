@@ -6,6 +6,7 @@ const S = {
   status: { connected: false },
   selected: '',
   contactSearch: '',
+  chatFilter: 'all', // 'all' | 'contact' | 'me'
   draftsTab: 'all', // 'all' | 'reply' | 'proactive'
   drawerOpen: true,
   overlayDrawerOpen: false,
