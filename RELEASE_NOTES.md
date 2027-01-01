@@ -1,3 +1,21 @@
+## 抖音回复助手 v2.3.3（视频/表情/媒体卡片化展示、抓全非文本消息、修复“对方最近”误标与左侧溢出）
+
+### 本版修复与改进
+- **视频/表情/图片/语音/商品消息卡片化**（`src/renderer/views/chat.js`、`views.css`）：
+  - 新增 `classifyChatMediaMessage()` 与 `renderChatBubbleBodyHtml()`，将 `分享[视频]`、`[表情]`、`[早上好]`/`[嗨]` 等独立表情标记、`[图片]`、`[语音]`、`分享[商品]` 以及空文本媒体占位渲染为清晰卡片（带类型标签），不再误标或留空；普通聊天文本中包含的“视频”字样或句内 `[捂脸]` 保持原样展示。
+  - 当某个联系人的 `learning.messages` 为空但列表存在最新摘要（如 `分享[视频]`、`[表情]`）时，在聊天窗内直接以卡片形式展示该摘要并提示「仅展示列表最新摘要，点上方「同步聊天记录」可拉取更多消息」，消除“点开全是空的”。
+- **补齐非文本消息抓取**（`electron/automation.cjs`）：
+  - 修复 `learnConversation()` 与 `captureVisibleMessages()` 仅查询 `MessageItemTextcontainer` 导致跳过视频、表情贴纸、图片、语音消息的问题；现已兼容富媒体消息容器并写入规范占位（`分享[视频]` / `[表情]` / `[图片]` / `[语音]`）。
+- **修复 `fromMe === null` 时底部误标“对方最近”**（`src/renderer/views/chat.js`）：
+  - `formatLatestPreviewHint()` 在 `contact.fromMe` 为 `null` 时自动比对最后一条消息角色，不再把右对齐的我方消息标成「对方最近」。
+- **修复左侧联系人列表底部横向滚动条**（`src/renderer/styles/views.css`）：
+  - `.contact-item .ci-preview` 补充 `display: block; width: 100%;`，配合 `.list-scroll` `overflow-x: hidden` 恢复正常省略号截断。
+
+### 验收数据
+- 更新 `tests/59-v231-chat-stream.test.cjs`，新增 `tests/61-v233-media-cards.test.cjs`；桌面端全量单元测试与隐私检查全部通过。
+
+---
+
 ## 抖音回复助手 v2.3.2（修复消息窗回弹、窗口拉伸自适应、界面精简与发现窗口内存快收）
 
 ### 本版修复与改进

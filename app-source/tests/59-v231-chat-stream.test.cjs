@@ -13,7 +13,7 @@ test('v2.3.1: chat.js shows up to 60 messages, filter toolbar, incoming label, a
 
   assert.ok(chatJs.includes('.slice(-60)'), '应展示最近 60 条而非 12 条')
   assert.ok(chatJs.includes('function formatLatestPreviewHint('), '应使用区分我方/对方的预览提示函数')
-  assert.ok(chatJs.includes("contact.fromMe ? '我方最近：' : '对方最近：'"))
+  assert.ok(chatJs.includes("contact.fromMe === true") && chatJs.includes("'我方最近：'") && chatJs.includes("'对方最近：'"))
   assert.ok(chatJs.includes('data-act="chat-filter"'))
   assert.ok(chatJs.includes('同步聊天记录'))
   assert.ok(chatJs.includes(": '对方'"))

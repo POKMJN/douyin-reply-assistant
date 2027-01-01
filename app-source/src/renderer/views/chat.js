@@ -75,13 +75,101 @@ function formatLatestPreviewHint(contact) {
   if (!contact) return ''
   const preview = String(contact.preview || '').trim()
   if (preview) {
-    const label = contact.fromMe ? '我方最近：' : '对方最近：'
+    let label = '最近消息：'
+    if (contact.fromMe === true) label = '我方最近：'
+    else if (contact.fromMe === false) label = '对方最近：'
+    else {
+      const msgs = Array.isArray(contact.learning?.messages) ? contact.learning.messages : []
+      const last = msgs[msgs.length - 1]
+      if (last && String(last.text || '').trim() === preview) {
+        label = last.role === 'me' ? '我方最近：' : '对方最近：'
+      }
+    }
     return `${label}${preview.slice(0, 36)}`
   }
   const msgs = Array.isArray(contact.learning?.messages) ? contact.learning.messages : []
   const lastIn = [...msgs].reverse().find((m) => m && m.role !== 'me' && m.text)
   if (lastIn) return `对方最近：${String(lastIn.text).slice(0, 36)}`
   return ''
+}
+
+function classifyChatMediaMessage(m) {
+  const rawText = String(m?.text || '').replace(/\s+/g, ' ').trim()
+  const kindHint = String(m?.mediaKind || '').toLowerCase()
+  const videoMatch = rawText.match(/^(?:分享\s*\[?视频\]?|\[视频\]|\[video\]|视频消息|\[媒体\]\s*视频)[:：\s]*(.*)$/i)
+  if (videoMatch || (kindHint === 'video' && (!rawText || /^\[.*\]$/.test(rawText)))) {
+    return {
+      kind: 'video',
+      badge: '🎬 视频',
+      title: videoMatch?.[1]?.trim() || '视频分享',
+      sub: '点击「同步聊天记录」可尝试补全上下文',
+    }
+  }
+  const stickerNamed = rawText.match(/^\[([^\[\]\s]{1,6})\]$/)
+  if (
+    /^(?:\[表情\]|\[动画表情\]|\[贴纸\]|\[表情包\]|\[emoji\])$/i.test(rawText)
+    || kindHint === 'sticker'
+    || (stickerNamed && !/^(?:视频|图片|图文|图集|语音|音频|链接|商品|卡片|媒体|video|image|audio|voice|link)$/i.test(stickerNamed[1]))
+  ) {
+    const label = stickerNamed?.[1] && !/^(?:表情|动画表情|贴纸|表情包|emoji)$/i.test(stickerNamed[1])
+      ? stickerNamed[1]
+      : '表情 / 贴纸'
+    return {
+      kind: 'sticker',
+      badge: '😄 表情',
+      title: label,
+      sub: '表情消息',
+    }
+  }
+  const imageMatch = rawText.match(/^(?:分享\s*\[?(?:图片|图文|图集)\]?|\[(?:图片|图文|图集|image)\]|图片消息)[:：\s]*(.*)$/i)
+  if (imageMatch || ((kindHint === 'image' || kindHint === 'album') && (!rawText || /^\[.*\]$/.test(rawText)))) {
+    return {
+      kind: 'image',
+      badge: '🖼️ 图片',
+      title: imageMatch?.[1]?.trim() || '图片 / 图文消息',
+      sub: '媒体消息',
+    }
+  }
+  const voiceMatch = rawText.match(/^(?:\[(?:语音|音频|voice|audio)\]|语音消息)[:：\s]*(.*)$/i)
+  if (voiceMatch || (kindHint === 'voice' && (!rawText || /^\[.*\]$/.test(rawText)))) {
+    return {
+      kind: 'voice',
+      badge: '🎤 语音',
+      title: voiceMatch?.[1]?.trim() || '语音消息',
+      sub: '音频消息',
+    }
+  }
+  const shareMatch = rawText.match(/^(?:私信了你：)?分享(?:\[商品\]|给你商品|\[链接\]|\[卡片\])[:：\s]*(.*)$/i)
+  if (shareMatch) {
+    return {
+      kind: 'share',
+      badge: /商品/.test(rawText) ? '🛍️ 商品' : '🔗 分享',
+      title: shareMatch[1]?.trim() || '分享卡片',
+      sub: '卡片消息',
+    }
+  }
+  if (!rawText || /^\[媒体\]/.test(rawText)) {
+    const cleaned = rawText.replace(/^\[媒体\]\s*/, '').trim()
+    return {
+      kind: 'media',
+      badge: '📎 媒体',
+      title: cleaned || '复合媒体消息',
+      sub: '未附带文字',
+    }
+  }
+  return null
+}
+
+function renderChatBubbleBodyHtml(m) {
+  const card = classifyChatMediaMessage(m)
+  if (!card) return `<div>${esc(m?.text || '')}</div>`
+  return `<div class="msg-media-card is-${card.kind}">
+    <span class="msg-media-tag is-${card.kind}">${esc(card.badge)}</span>
+    <div class="msg-media-info">
+      <div class="msg-media-title">${esc(card.title)}</div>
+      <div class="msg-media-sub">${esc(card.sub)}</div>
+    </div>
+  </div>`
 }
 
 function chatStreamParts(contact) {
@@ -92,7 +180,8 @@ function chatStreamParts(contact) {
   const filter = S.chatFilter === 'contact' || S.chatFilter === 'me' ? S.chatFilter : 'all'
   const scope = `${contact.name || ''}|${filter}`
   const last = allMsgs[allMsgs.length - 1]
-  const sig = `${scope}|${allMsgs.length}|${inCount}|${outCount}|${last?.at || ''}|${String(last?.text || '').slice(0, 40)}`
+  const preview = String(contact.preview || '').trim()
+  const sig = `${scope}|${allMsgs.length}|${inCount}|${outCount}|${last?.at || ''}|${String(last?.text || '').slice(0, 40)}|${preview.slice(0, 40)}|${String(contact.fromMe)}`
   const msgs = filter === 'contact'
     ? allMsgs.filter((m) => m && m.role !== 'me')
     : (filter === 'me' ? allMsgs.filter((m) => m && m.role === 'me') : allMsgs)
@@ -115,7 +204,18 @@ function chatStreamParts(contact) {
 
   let bodyHtml = ''
   if (!allMsgs.length) {
-    bodyHtml = '<div class="muted" style="text-align:center;padding:18px 12px">暂无已记录的历史消息，可点上方「同步聊天记录」拉取抖音对话</div>'
+    if (preview) {
+      const isMePreview = contact.fromMe === true
+      const previewMsg = { role: isMePreview ? 'me' : 'contact', text: preview, at: contact.sentAt || '' }
+      const previewMeta = isMePreview ? '我方 · 最新摘要' : '最新摘要（未同步完整记录）'
+      bodyHtml = `<div class="msg-bubble ${isMePreview ? 'out' : 'in'}">
+        ${renderChatBubbleBodyHtml(previewMsg)}
+        <div class="msg-meta tnum">${previewMeta}${previewMsg.at ? ` · ${fmtShortTime(previewMsg.at)}` : ''}</div>
+      </div>
+      <div class="muted" style="text-align:center;padding:8px 12px;font-size:11.5px">仅展示列表最新摘要，点上方「同步聊天记录」可拉取更多消息</div>`
+    } else {
+      bodyHtml = '<div class="muted" style="text-align:center;padding:18px 12px">暂无已记录的历史消息，可点上方「同步聊天记录」拉取抖音对话</div>'
+    }
   } else if (!msgs.length && filter === 'contact') {
     bodyHtml = '<div class="muted" style="text-align:center;padding:18px 12px">暂无已抓取的对方消息，可点上方「同步聊天记录」拉取抖音对话</div>'
   } else if (!msgs.length) {
@@ -131,7 +231,7 @@ function chatStreamParts(contact) {
         ? `${m.model ? esc(m.model) : '我方'} · ${esc(modeText)}${tierText}${sourceText}${moodText}`
         : '对方'
       return `<div class="msg-bubble ${isMe ? 'out' : 'in'}">
-        <div>${esc(m.text || '')}</div>
+        ${renderChatBubbleBodyHtml(m)}
         <div class="msg-meta tnum">${trace}${m.at ? ` · ${fmtShortTime(m.at)}` : ''}</div>
       </div>`
     }).join('')

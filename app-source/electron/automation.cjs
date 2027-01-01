@@ -3101,17 +3101,31 @@ class DouyinService {
     const visibleMessages = await win.webContents.executeJavaScript(`(() => {
       const editor = document.querySelector('[class*="messageEditorimChatEditorContainer"] [contenteditable="true"], [class*="messageEditorimChatEditorContainer"] textarea, [contenteditable="true"][data-placeholder]')
       const editorRect = editor?.getBoundingClientRect()
-      const primary = [...document.querySelectorAll('[class*="MessageItemTextcontainer"]')]
-      const candidates = primary.length ? primary : [...document.querySelectorAll('[class*="messageItem"], [data-e2e*="message-item"]')]
+      const textContainers = [...document.querySelectorAll('[class*="MessageItemTextcontainer"]')]
+      const richContainers = [...document.querySelectorAll('[class*="messageItem"], [data-e2e*="message-item"]')]
+      const candidates = [...new Set([...textContainers, ...richContainers])]
       const rows = candidates.filter((node, index) => {
         const rect = node.getBoundingClientRect()
         if (!rect.width || !rect.height) return false
-        return !candidates.some((other, otherIndex) => otherIndex !== index && other.parentElement === node && other.getBoundingClientRect().height >= rect.height * 0.7)
+        return !candidates.some((other, otherIndex) => otherIndex !== index && node.contains(other) && other.getBoundingClientRect().height >= rect.height * 0.65)
       }).sort((left, right) => left.getBoundingClientRect().top - right.getBoundingClientRect().top)
+      const classifyDomMediaPlaceholder = (node) => {
+        if (node.querySelector('video, [class*="videoCard" i], [class*="shareVideo" i], [class*="player" i], [data-e2e*="video" i]')) return '分享[视频]'
+        if (node.querySelector('[class*="sticker" i], [class*="emoji" i], img[class*="emoji" i], img[alt*="["]')) return '[表情]'
+        if (node.querySelector('[class*="imageMsg" i], [class*="photo" i]')) return '[图片]'
+        if (node.querySelector('audio, [class*="voice" i], [class*="audio" i]')) return '[语音]'
+        const bigImg = [...node.querySelectorAll('img')].some((img) => {
+          const r = img.getBoundingClientRect()
+          return r.width >= 56 && r.height >= 56
+        })
+        if (bigImg) return '[图片]'
+        return ''
+      }
       const messages = []
       for (const node of rows) {
         const raw = (node.innerText || '').split(/\\n+/).map((part) => part.trim()).filter(Boolean)
-        const text = raw.filter((part) => !/^(已读|未读|\\d{1,2}:\\d{2}|昨天|今天)$/.test(part)).join(' ').replace(/\\s+/g, ' ').trim()
+        let text = raw.filter((part) => !/^(已读|未读|\\d{1,2}:\\d{2}|昨天|今天)$/.test(part)).join(' ').replace(/\\s+/g, ' ').trim()
+        if (!text) text = classifyDomMediaPlaceholder(node)
         if (!text || text.length > 500) continue
         let signature = ''
         for (let current = node, depth = 0; current && depth < 4; current = current.parentElement, depth += 1) signature += ' ' + String(current.className || '')
@@ -3127,7 +3141,7 @@ class DouyinService {
       }
       return messages.slice(-40)
     })()`).catch((error) => { throw new Error('Failed to read chat history: ' + error.message) })
-    if (!visibleMessages.length) throw new Error('当前会话没有可学习的文字消息')
+    if (!visibleMessages.length) throw new Error('当前会话没有可识别的消息')
 
     const state = this.storage.get()
     const contacts = [...(state.contacts || [])]
@@ -3149,17 +3163,31 @@ class DouyinService {
     return win.webContents.executeJavaScript(`(() => {
       const editor = document.querySelector('[class*="messageEditorimChatEditorContainer"] [contenteditable="true"], [class*="messageEditorimChatEditorContainer"] textarea, [contenteditable="true"][data-placeholder]')
       const editorRect = editor?.getBoundingClientRect()
-      const primary = [...document.querySelectorAll('[class*="MessageItemTextcontainer"]')]
-      const candidates = primary.length ? primary : [...document.querySelectorAll('[class*="messageItem"], [data-e2e*="message-item"]')]
+      const textContainers = [...document.querySelectorAll('[class*="MessageItemTextcontainer"]')]
+      const richContainers = [...document.querySelectorAll('[class*="messageItem"], [data-e2e*="message-item"]')]
+      const candidates = [...new Set([...textContainers, ...richContainers])]
       const rows = candidates.filter((node, index) => {
         const rect = node.getBoundingClientRect()
         if (!rect.width || !rect.height) return false
-        return !candidates.some((other, otherIndex) => otherIndex !== index && other.parentElement === node && other.getBoundingClientRect().height >= rect.height * 0.7)
+        return !candidates.some((other, otherIndex) => otherIndex !== index && node.contains(other) && other.getBoundingClientRect().height >= rect.height * 0.65)
       }).sort((left, right) => left.getBoundingClientRect().top - right.getBoundingClientRect().top)
+      const classifyDomMediaPlaceholder = (node) => {
+        if (node.querySelector('video, [class*="videoCard" i], [class*="shareVideo" i], [class*="player" i], [data-e2e*="video" i]')) return '分享[视频]'
+        if (node.querySelector('[class*="sticker" i], [class*="emoji" i], img[class*="emoji" i], img[alt*="["]')) return '[表情]'
+        if (node.querySelector('[class*="imageMsg" i], [class*="photo" i]')) return '[图片]'
+        if (node.querySelector('audio, [class*="voice" i], [class*="audio" i]')) return '[语音]'
+        const bigImg = [...node.querySelectorAll('img')].some((img) => {
+          const r = img.getBoundingClientRect()
+          return r.width >= 56 && r.height >= 56
+        })
+        if (bigImg) return '[图片]'
+        return ''
+      }
       const messages = []
       for (const node of rows) {
         const raw = (node.innerText || '').split(/\\n+/).map((part) => part.trim()).filter(Boolean)
-        const text = raw.filter((part) => !/^(已读|未读|\\d{1,2}:\\d{2}|昨天|今天)$/.test(part)).join(' ').replace(/\\s+/g, ' ').trim()
+        let text = raw.filter((part) => !/^(已读|未读|\\d{1,2}:\\d{2}|昨天|今天)$/.test(part)).join(' ').replace(/\\s+/g, ' ').trim()
+        if (!text) text = classifyDomMediaPlaceholder(node)
         if (!text || text.length > 500) continue
         let signature = ''
         for (let current = node, depth = 0; current && depth < 4; current = current.parentElement, depth += 1) signature += ' ' + String(current.className || '')
