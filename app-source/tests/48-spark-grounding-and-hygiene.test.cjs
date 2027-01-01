@@ -158,7 +158,7 @@ test('2. 前提溯源校验拦截四大编造形态（短剧喜好/大学同学�
 
     // 前提溯源纯函数正例：真实有出处前提放行
     assert.equal(
-      validateSparkPremiseGrounding('你平时喜欢在成都那边逛吗？', { groundedCorpus: '居住在成都 我在成都这边' }).ok,
+      validateSparkPremiseGrounding('你平时喜欢在杭州那边逛吗？', { groundedCorpus: '居住在杭州 我在杭州这边' }).ok,
       true,
     )
     assert.equal(

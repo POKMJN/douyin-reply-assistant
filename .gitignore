@@ -1,5 +1,7 @@
 # Build outputs and installers
 *.exe
+dist-installer/
+installer-stage/
 /package.json
 resources/app.asar.*
 resources/*.png
@@ -33,3 +35,4 @@ LICENSES.chromium.html
 # Dependencies and caches
 node_modules/
 *.log
+.privacy-denylist

@@ -123,7 +123,7 @@ async function probeApp(cdpProbe) {
   }
   try {
     // 文件层：两个账号的 state.json 完整性与尺寸
-    const root = '<USER_HOME>/AppData/Roaming/douyin-reply-assistant/accounts'
+    const root = path.join(process.env.APPDATA || '', 'douyin-reply-assistant', 'accounts')
     finding.states = []
     for (const acc of ['default', 'acc-demo-2']) {
       try {
