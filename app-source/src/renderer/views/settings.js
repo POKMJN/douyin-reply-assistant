@@ -6,7 +6,7 @@ function providersList() {
       <div class="g-row" style="flex-wrap:wrap">
         <strong>${esc(p.name)}</strong>
         <span class="pill">${esc(p.model)}</span>
-        ${index === 0 ? '<span class="pill is-ok">主模型</span>' : '<span class="pill">备模型</span>'}
+        ${index === 0 && p.enabled !== false ? '<span class="pill is-ok">主模型</span>' : (p.enabled === false ? '<span class="pill is-warn">已停用</span>' : '<span class="pill">备模型</span>')}
         ${(p.capabilities || []).includes('vision') ? '<span class="pill is-mode-full">视觉</span>' : ''}
         <span class="muted" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.baseUrl || '')}</span>
         <span class="spacer"></span>
@@ -36,7 +36,12 @@ function providerForm() {
         <datalist id="pv-model-list">${(S.modelOptions || []).map((m) => `<option value="${esc(m)}"></option>`).join('')}</datalist>
         <div class="muted" id="pv-model-status">${esc(S.modelFetchMsg || '')}</div>
       </div>
-      <div class="field"><label>能力</label><label class="check"><input type="checkbox" id="pv-vision" ${((p.capabilities || []).includes('vision')) ? 'checked' : ''}/> 支持图片/视频识别</label></div>
+      <div class="field"><label>能力与状态</label>
+        <div class="row" style="gap:14px">
+          <label class="check"><input type="checkbox" id="pv-enabled" ${p.enabled !== false ? 'checked' : ''}/> 启用该模型</label>
+          <label class="check"><input type="checkbox" id="pv-vision" ${((p.capabilities || []).includes('vision')) ? 'checked' : ''}/> 支持图片/视频识别</label>
+        </div>
+      </div>
       <div class="field"><label>音频转写模型（可选）</label><input id="pv-trans" value="${esc(p.transcriptionModel || '')}" placeholder="whisper-1" /></div>
     </div>
     <div class="row" style="margin-top:10px">

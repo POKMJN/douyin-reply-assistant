@@ -394,6 +394,42 @@ function emptyContactMemory(contact = {}) {
   }
 }
 
+const LOW_VALUE_FACT_RE = /(?:^(?:到|约|有|达|升至|降至|大概|最高|最低)?\s*-?\d+(?:\.\d+)?\s*(?:度|°C|℃|%|元|块|岁|条|个|次)$|(?:常发|多次发|反复发|仅发|只发|连续发|常回|只回)\s*\[[^\]]+\]|(?:常|曾|多次)?分享过?(?:视频|图集|图片集|图文|评论|作品)|(?:表示|说[“"']?)?(?:困|累)(?:[”"']?是(?:一种)?状态)|专属年报告视频|内容包含.*(?:感谢|未知的人)|对方在(?:聊天中)?续火花|常在聊天中续火花|多次发\[困\])/i
+const OCR_GARBAGE_TOKEN_RE = /(?:^|[^A-Za-z])CXX(?:[^A-Za-z]|$)/
+
+function isLowValueFactText(text) {
+  const s = String(text || '').trim()
+  if (!s) return true
+  if (LOW_VALUE_FACT_RE.test(s)) return true
+  if (OCR_GARBAGE_TOKEN_RE.test(s)) return true
+  if (/^对方分享了一个.*(?:视频|图集|图文|作品)/.test(s)) return true
+  const zhLen = (s.match(/[\u4e00-\u9fa5]/g) || []).length
+  if (zhLen < 2 && !/^称呼[:：]/.test(s)) return true
+  return false
+}
+
+function normForEcho(text) {
+  return String(text || '')
+    .replace(/^【\s*AI\s*[·•\-:][^】]*】\s*/gi, '')
+    .replace(/[\s\p{P}\p{S}]+/gu, '')
+    .toLowerCase()
+    .trim()
+}
+
+function isEchoOfMyRecentReply(incoming, contact = {}) {
+  const incNorm = normForEcho(incoming)
+  if (!incNorm || incNorm.length < 3) return false
+  const msgs = Array.isArray(contact?.learning?.messages) ? contact.learning.messages : []
+  const recentMine = msgs.filter((m) => m && m.role === 'me' && m.text).slice(-6)
+  for (const m of recentMine) {
+    const mineNorm = normForEcho(m.text)
+    if (!mineNorm || mineNorm.length < 3) continue
+    if (incNorm === mineNorm) return true
+    if (mineNorm.length >= 6 && (incNorm.includes(mineNorm) || mineNorm.includes(incNorm))) return true
+  }
+  return false
+}
+
 function normalizeMemoryList(list, maxItems, maxChars = MEMORY_LIMITS.itemMaxChars, { defaultCategory = '', now = Date.now(), fallbackAt = '', pruneExpired = false, withCategory = true } = {}) {
   const out = []
   for (const raw of (Array.isArray(list) ? list : [])) {
@@ -401,6 +437,7 @@ function normalizeMemoryList(list, maxItems, maxChars = MEMORY_LIMITS.itemMaxCha
     if (withCategory) {
       entry = normalizeFactItem(raw, { defaultCategory, maxChars, now, fallbackAt })
       if (!entry) continue
+      if (isLowValueFactText(entry.text)) continue
       if (pruneExpired && isFactExpired(entry, now)) continue
     } else {
       const text = cleanItemText(raw, maxChars)
@@ -408,7 +445,14 @@ function normalizeMemoryList(list, maxItems, maxChars = MEMORY_LIMITS.itemMaxCha
       const at = toIsoDate(raw && typeof raw === 'object' ? raw.at : '', Number.isFinite(toTimestampMs(fallbackAt)) ? toTimestampMs(fallbackAt) : now)
       entry = { text, at }
     }
-    const dupIdx = out.findIndex((item) => item.text === entry.text || item.text.includes(entry.text) || entry.text.includes(item.text))
+    const normEntry = normForEcho(entry.text).replace(/^(?:对方|她|他)/, '')
+    const dupIdx = out.findIndex((item) => {
+      const normItem = normForEcho(item.text).replace(/^(?:对方|她|他)/, '')
+      return item.text === entry.text
+        || item.text.includes(entry.text)
+        || entry.text.includes(item.text)
+        || (normEntry && normItem && normEntry === normItem)
+    })
     if (dupIdx >= 0) {
       const prev = out[dupIdx]
       const kept = entry.text.length >= prev.text.length ? entry : prev
@@ -1252,7 +1296,7 @@ function extractMemoryFromTurn({ contact = {}, incoming = '', replyText = '', no
     facts: [],
   }
 
-  const realIncoming = inc && !MEDIA_ONLY_RE.test(inc) && !GREETING_ONLY_RE.test(inc)
+  const realIncoming = inc && !MEDIA_ONLY_RE.test(inc) && !GREETING_ONLY_RE.test(inc) && !isEchoOfMyRecentReply(inc, contact)
   if (realIncoming) {
     // 1. 称呼提取（仅限对方明确自报称呼，过滤“我叫外卖/叫我起床”等动宾误命中）
     const callMatch = inc.match(/(?:你可以|平时)?(?:叫我|喊我|称呼我|我叫)([\u4e00-\u9fa5a-zA-Z0-9]{1,8}?)(?=就行|好了|吧|呀|哈|$|[，。！？\s])/)
@@ -1300,7 +1344,7 @@ function extractMemoryFromTurn({ contact = {}, incoming = '', replyText = '', no
           source_quote: clause,
         })
       }
-      const dislikeMatch = clause.match(/^(?:我|俺)?(?:不太|最讨厌|讨厌|不喜欢|不爱吃|不吃|不能吃|忌口|过敏|怕)([^，。！？!?]{2,24})/)
+      const dislikeMatch = clause.match(/^(?:我|俺)?(?:不太|最讨厌|讨厌|不喜欢|不爱吃|不吃|不能吃|忌口|怕|对[^，。！？!?]{1,12}(?:过敏|忌口)|[^，。！？!?]{0,8}过敏)([^，。！？!?]{0,24})/)
       if (dislikeMatch && !isQuestion) {
         const isTaboo = /(?:忌口|过敏|不能吃|不吃)/.test(clause)
         const cat = isTaboo ? 'taboo' : 'preference'
@@ -1313,8 +1357,8 @@ function extractMemoryFromTurn({ contact = {}, incoming = '', replyText = '', no
         })
       }
 
-      // 3. 提过的事（具体事件/安排/经历）
-      if (!isQuestion && clause.length >= 4 && /(?:昨天|前天|前几天|上周|这周|周末|今天|刚刚?|最近|明天|后天|下周|月底|下个月|准备|打算|刚|考完|加班|出差|旅游|露营|搬家|面试|考试|住院|发烧|感冒|辞职|入职|买了|换了|去吃|去了|约了|比赛|演出|看电影|演唱会|做完|学会|拿到|收到|受伤|摔了|修好)/.test(clause)) {
+      // 3. 提过的事（必须包含具体事件/安排词，去掉单靠「今天/最近/准备/打算/刚」等超泛词触发的误入库）
+      if (!isQuestion && clause.length >= 4 && !isLowValueFactText(clause) && /(?:考完|加班|出差|旅游|露营|搬家|面试|考试|住院|发烧|感冒|手术|体检|辞职|入职|买了|换了|去吃|去了|约了|比赛|演出|看电影|演唱会|做完|学会|拿到|收到|受伤|摔了|修好|毕业|结婚|订婚)/.test(clause)) {
         const isIntent = /(?:明天|后天|下周|月底|下个月|准备|打算|周末)/.test(clause) && !/(?:昨天|前天|前几天|上周|刚|考完|去了|买了)/.test(clause)
         if (isIntent) {
           patch.mentionedEvents.push({
@@ -1441,9 +1485,12 @@ function formatMemoryPromptBlock(memory, { now = Date.now(), maxChars = MEMORY_L
   const activeTopics = norm.unfinishedTopics.filter((f) => !isFactExpired(f, now))
 
   const seenTexts = new Set()
+  const canonicalFact = (t) => normForEcho(t).replace(/^(?:对方|她|他)/, '')
   const uniquePush = (items) => items.filter((item) => {
-    if (!item?.text || seenTexts.has(item.text)) return false
-    seenTexts.add(item.text)
+    if (!item?.text || isLowValueFactText(item.text)) return false
+    const key = canonicalFact(item.text) || item.text
+    if (seenTexts.has(key)) return false
+    seenTexts.add(key)
     return true
   })
 
@@ -1884,4 +1931,6 @@ module.exports = {
   parsePiggybackResponse,
   detectFormatLeak,
   checkMemoryRecallGuard,
+  isLowValueFactText,
+  isEchoOfMyRecentReply,
 }

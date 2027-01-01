@@ -303,6 +303,20 @@ class JsonStorage {
 
   update(patch) {
     this.state = deepMerge(this.state, patch || {})
+    // deepMerge 对普通对象会递归合并，传入 {} 无法清零映射键；这里对 costLedger 的日度映射/明细做显式替换
+    if (patch?.costLedger && isPlainObject(patch.costLedger)) {
+      const nextLedger = { ...(this.state.costLedger || {}) }
+      if (Object.prototype.hasOwnProperty.call(patch.costLedger, 'byModel') && isPlainObject(patch.costLedger.byModel)) {
+        nextLedger.byModel = { ...patch.costLedger.byModel }
+      }
+      if (Object.prototype.hasOwnProperty.call(patch.costLedger, 'byModule') && isPlainObject(patch.costLedger.byModule)) {
+        nextLedger.byModule = { ...patch.costLedger.byModule }
+      }
+      if (Array.isArray(patch.costLedger.entries)) {
+        nextLedger.entries = [...patch.costLedger.entries]
+      }
+      this.state.costLedger = nextLedger
+    }
     if (patch?.automation && Object.prototype.hasOwnProperty.call(patch.automation, 'sparkTasks')) {
       this.state.automation = {
         ...(this.state.automation || {}),

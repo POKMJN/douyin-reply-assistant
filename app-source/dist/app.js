@@ -2559,7 +2559,7 @@ return `<div class="g-list" style="border:1px solid var(--border);border-radius:
       <div class="g-row" style="flex-wrap:wrap">
         <strong>${esc(p.name)}</strong>
         <span class="pill">${esc(p.model)}</span>
-        ${index === 0 ? '<span class="pill is-ok">主模型</span>' : '<span class="pill">备模型</span>'}
+        ${index === 0 && p.enabled !== false ? '<span class="pill is-ok">主模型</span>' : (p.enabled === false ? '<span class="pill is-warn">已停用</span>' : '<span class="pill">备模型</span>')}
         ${(p.capabilities || []).includes('vision') ? '<span class="pill is-mode-full">视觉</span>' : ''}
         <span class="muted" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.baseUrl || '')}</span>
         <span class="spacer"></span>
@@ -2588,7 +2588,12 @@ return `<div class="panel">
         <datalist id="pv-model-list">${(S.modelOptions || []).map((m) => `<option value="${esc(m)}"></option>`).join('')}</datalist>
         <div class="muted" id="pv-model-status">${esc(S.modelFetchMsg || '')}</div>
       </div>
-      <div class="field"><label>能力</label><label class="check"><input type="checkbox" id="pv-vision" ${((p.capabilities || []).includes('vision')) ? 'checked' : ''}/> 支持图片/视频识别</label></div>
+      <div class="field"><label>能力与状态</label>
+        <div class="row" style="gap:14px">
+          <label class="check"><input type="checkbox" id="pv-enabled" ${p.enabled !== false ? 'checked' : ''}/> 启用该模型</label>
+          <label class="check"><input type="checkbox" id="pv-vision" ${((p.capabilities || []).includes('vision')) ? 'checked' : ''}/> 支持图片/视频识别</label>
+        </div>
+      </div>
       <div class="field"><label>音频转写模型（可选）</label><input id="pv-trans" value="${esc(p.transcriptionModel || '')}" placeholder="whisper-1" /></div>
     </div>
     <div class="row" style="margin-top:10px">
@@ -3498,8 +3503,9 @@ const baseUrl = document.getElementById('pv-base').value.trim()
 const apiKey = document.getElementById('pv-key').value
 if (!name || !model || !baseUrl) throw new Error('名称、模型和接口地址不能为空')
 const capabilities = document.getElementById('pv-vision').checked ? ['vision'] : []
+const enabled = document.getElementById('pv-enabled') ? document.getElementById('pv-enabled').checked : true
 const transcriptionModel = document.getElementById('pv-trans').value.trim()
-const result = await api.ai.saveProvider({ index: index >= 0 ? index : undefined, name, model, baseUrl, apiKey, capabilities, transcriptionModel })
+const result = await api.ai.saveProvider({ index: index >= 0 ? index : undefined, name, model, baseUrl, apiKey, enabled, capabilities, transcriptionModel })
 S.data.providers = result.providers
 S.providerEditing = null
 showNotice('模型已保存')

@@ -132,10 +132,10 @@ test('1b. excludeGlm 后非 GLM 全失败（V-API 403）时 mineFacts 明确 ski
   }
 })
 
-test('1c. memory_delta 与 facts 同口径：GLM 生成不落盘，hydrogen 生成正常落盘', async () => {
+test('1c. v2.2.0 免费模型优先：GLM 跳过模型 memory_delta（防幻觉）但保留严格本地规则记忆；hydrogen 两者均落盘', async () => {
   providerCooldowns.clear()
-  const deltaReply = '冰美式确实提神呀\n<memory_delta>{"facts":[{"category":"preference","text":"喜欢喝冰美式","source_quote":"我最喜欢喝冰美式了"}],"emotion":{"state":"positive","intensity":2}}</memory_delta>'
-  for (const [provider, analysisModel, shouldLand] of [
+  const deltaReply = '冰美式确实提神呀\n<memory_delta>{"facts":[{"category":"preference","text":"喜欢打网球","source_quote":"我最喜欢喝冰美式了"},{"category":"identity","text":"住在深圳","source_quote":"住在深圳"}],"emotion":{"state":"positive","intensity":2}}</memory_delta>'
+  for (const [provider, analysisModel, shouldLandDelta] of [
     [GLM, 'glm-4.7-flash', false],
     [HYDROGEN, 'gemini-3.8-flash', true],
   ]) {
@@ -158,9 +158,10 @@ test('1c. memory_delta 与 facts 同口径：GLM 生成不落盘，hydrogen 生�
       })
       assert.equal(res.ok, true)
       const mem = ai.memory.read({ name: '小明' })
-      const landed = [...(mem.facts || []), ...(mem.preferences || [])].some((f) => String(f.text || '').includes('冰美式'))
-      assert.equal(landed, shouldLand, `${provider.model} memory_delta 落盘应为 ${shouldLand}`)
-      if (!shouldLand) {
+      const allMem = [...(mem.facts || []), ...(mem.preferences || [])].map((f) => String(f.text || ''))
+      assert.equal(allMem.some((t) => t.includes('冰美式')), true, '明确自报偏好由本地规则抽取，免费模型期仍应落盘')
+      assert.equal(allMem.some((t) => t.includes('网球') || t.includes('深圳')), shouldLandDelta && false, '无原文依据的幻觉 delta 均不得落盘')
+      if (!shouldLandDelta) {
         assert.ok((storage.get().logs || []).some((l) => l.type === 'ai_memory_mining_skipped_glm'))
       }
     } finally {

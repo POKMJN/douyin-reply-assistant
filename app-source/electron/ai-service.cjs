@@ -3055,7 +3055,7 @@ function extractPremiseCoreTokens(phrase) {
   for (const chunk of zhChunks) {
     // 按常见助词/虚词/方位词边界切片，剥除「那边/这边/的/了/还/又/在/很/挺」等虚词
     const parts = chunk
-      .replace(/(?:那边|这边|那里|这里|上面|下面|里面|[的了呀啊呢吧吗嘛哈哦啦着过还又很挺蛮超最都就在])+/g, ' ')
+      .replace(/(?:那边|这边|那里|这里|上面|下面|里面|[的了呀啊呢吧吗嘛哈哦啦着过还又很挺蛮超最就在])+/g, ' ')
       .trim()
       .split(/\s+/)
     for (const part of parts) {
@@ -3681,7 +3681,7 @@ class AiService {
     return requestJson(url, options, finalBody, opts)
   }
 
-  hasProvider() { return Boolean(this.storage.get().providers?.length) }
+  hasProvider() { return Boolean((this.storage.get().providers || []).some((p) => p && p.enabled !== false)) }
   analyzeConversation(messages, previous = {}) { return buildLearningProfile(messages, previous) }
 
   // 媒体上下文落库：视频理解结果写 mediaLog（视频作为一等上下文），话题摘要写 topicLog（2 小时守卫）
@@ -3735,14 +3735,16 @@ class AiService {
       ? requested
       : own.findIndex((item) => item.name === publicConfig.name)
     const previous = index >= 0 ? own[index] : null
-    let keyCipher = previous?.keyCipher || ''
-    if (apiKey) {
-      if (!safeStorage.isEncryptionAvailable()) {
-        throw new Error('系统安全存储不可用，无法安全保存 API 密钥')
-      }
-      keyCipher = safeStorage.encryptString(apiKey).toString('base64')
-    }
-    const provider = { ...publicConfig, keyCipher }
+    const keyCipher = apiKey
+      ? (() => {
+          if (!safeStorage.isEncryptionAvailable()) {
+            throw new Error('系统安全存储不可用，无法安全保存 API 密钥')
+          }
+          return safeStorage.encryptString(apiKey).toString('base64')
+        })()
+      : (previous?.keyCipher || '')
+    const enabled = publicConfig.enabled === false ? false : true
+    const provider = { ...publicConfig, enabled, keyCipher }
     index >= 0 ? own.splice(index, 1, provider) : own.push(provider)
     this.storage.update({ providers: own })
     return this.providerResult()
@@ -3843,7 +3845,7 @@ class AiService {
 
   // 通用多模型兜底补全
   async inquiryCompletion(messages, { temperature = 0.6, maxTokens = 300, minChars = 2, minChinese = 0, allowEmpty = false, module = 'inquiry', excludeGlm = false } = {}) {
-    const config = this.storage.get(); const providers = (config.providers || []).filter((p) => !excludeGlm || !/^glm-/i.test(String(p?.model || '')))
+    const config = this.storage.get(); const providers = (config.providers || []).filter((p) => p && p.enabled !== false && (!excludeGlm || !/^glm-/i.test(String(p?.model || ''))))
     if (!providers.length) throw new Error('请先配置可用模型')
     let provider; let out; let lastError
     for (const candidate of this.providerPool(providers)) {
@@ -3956,7 +3958,7 @@ class AiService {
       }
     }
 
-    const config = this.storage.get(); const providers = (config.providers || []).filter((p) => !isRetiredVisionModel(p))
+    const config = this.storage.get(); const providers = (config.providers || []).filter((p) => p && p.enabled !== false && !isRetiredVisionModel(p))
     if (!providers.length) throw new Error('请先配置可用模型')
     let lastError
     for (const candidate of this.providerPool(providers)) {
@@ -4112,7 +4114,7 @@ class AiService {
   } = {}) {
     const nowMs = Number.isFinite(Number(now)) ? Number(now) : Date.now()
     const config = this.storage.get()
-    const providers = (config.providers || []).filter((p) => !isRetiredVisionModel(p))
+    const providers = (config.providers || []).filter((p) => p && p.enabled !== false && !isRetiredVisionModel(p))
     const contactMemory = contact?.name ? this.memory.read(contact, { now: nowMs }) : null
     const contactTier = contactMemory?.relationship_tier || contact?.profile?.relationshipTier || 'stranger'
 
@@ -4587,7 +4589,7 @@ class AiService {
       }
     }
     const config = this.storage.get()
-    const configuredProviders = config.providers || []
+    const configuredProviders = (config.providers || []).filter((p) => p && p.enabled !== false)
     if (!configuredProviders.length) throw new Error('没有配置可用模型')
     const showAiModelLabel = config.settings?.showAiModelLabel !== false
     const publicComment = Boolean(useMemory === false || isPublicCommentContext(contact, incomingMeta, videoFrames && typeof videoFrames === 'object' ? videoFrames : {}))
@@ -5913,18 +5915,7 @@ class AiService {
         if (deltaSkip.skipped) {
           this._logMemorySkipOnce(contact.name, deltaSkip.reason, { channel: 'memory_delta', model: provider?.model || '' })
         }
-        // recordTurn 内部还有本地规则抽取（extractMemoryFromTurn）会落盘新 facts：
-        // 智谱期 autoLearn 同口径跳过——先快照记忆列表，记轮次后回滚列表，只保留情绪/档位/熔断更新。
-        const memoryListsBefore = deltaSkip.skipped && contactMemory
-          ? {
-              callName: contactMemory.callName || '',
-              facts: contactMemory.facts || [],
-              mentionedEvents: contactMemory.mentionedEvents || [],
-              preferences: contactMemory.preferences || [],
-              unfinishedTopics: contactMemory.unfinishedTopics || [],
-              recentSummary: contactMemory.recentSummary || [],
-            }
-          : null
+        // v2.2.0 免费模型优先：GLM 期继续跳过模型产出的 memory_delta（防幻觉），但允许经过严格过滤+防角色反转的纯本地规则记忆落盘（如称呼/明确自报偏好/忌口）
         const updatedMemory = this.memory.recordTurn({
           contact,
           incoming,
@@ -5937,11 +5928,6 @@ class AiService {
           incomingMeta,
           moodLowUsed: moodLowApplied,
         })
-        if (memoryListsBefore && updatedMemory) {
-          try {
-            this.memory.write(contact, { ...updatedMemory, ...memoryListsBefore }, { now: nowMs })
-          } catch { /* 回滚失败不阻塞主回复，迁移清理兜底 */ }
-        }
         if (updatedMemory?.emotionBreaker?.active) {
           this.storage.addLog?.({
             type: 'ai_reply_blocked_high_risk',
@@ -6189,7 +6175,7 @@ class AiService {
     const started = Date.now()
     const nowMs = Number.isFinite(Number(now)) ? Number(now) : Date.now()
     const config = this.storage.get()
-    const providers = config.providers || []
+    const providers = (config.providers || []).filter((p) => p && p.enabled !== false)
     if (!providers.length) throw new Error('请先配置可用模型')
     const publicComment = isPublicCommentContext(contact)
     const contactMem = (!publicComment && contact?.name) ? this.memory.read(contact, { now: nowMs }) : null
@@ -6351,7 +6337,7 @@ class AiService {
     const started = Date.now()
     const nowMs = Number.isFinite(Number(now)) ? Number(now) : Date.now()
     const config = this.storage.get()
-    const providers = config.providers || []
+    const providers = (config.providers || []).filter((p) => p && p.enabled !== false)
     if (!providers.length) throw new Error('请先配置可用模型')
     const publicComment = isPublicCommentContext(contact)
     const contactMem = (!publicComment && contact?.name) ? this.memory.read(contact, { now: nowMs }) : null
@@ -6603,7 +6589,7 @@ class AiService {
   async vetoProactiveHook({ contact = {}, hookText = '', contextMessages = [], now } = {}) {
     const nowMs = Number.isFinite(Number(now)) ? Number(now) : Date.now()
     const config = this.storage.get()
-    const providers = config.providers || []
+    const providers = (config.providers || []).filter((p) => p && p.enabled !== false)
     if (!providers.length) throw new Error('没有配置可用模型')
 
     const analysisModel = String(config.settings?.analysisModel || this.pricing?.roles?.analysis || 'gemini-3.8-flash').trim()
@@ -6681,7 +6667,7 @@ class AiService {
   async draftProactiveFollowup({ contact = {}, hook = {}, memoryContext = null, onFabrication = null, now } = {}) {
     const nowMs = Number.isFinite(Number(now)) ? Number(now) : Date.now()
     const config = this.storage.get()
-    const providers = config.providers || []
+    const providers = (config.providers || []).filter((p) => p && p.enabled !== false)
     if (!providers.length) throw new Error('没有配置可用模型')
 
     const contactMem = memoryContext || (contact?.name ? this.memory.read(contact, { now: nowMs }) : null)
@@ -6985,7 +6971,7 @@ ${topicsText}
   async draftSparkTaskMessage({ contact = {}, now } = {}) {
     const nowMs = Number.isFinite(Number(now)) ? Number(now) : Date.now()
     const config = this.storage.get()
-    const providers = config.providers || []
+    const providers = (config.providers || []).filter((p) => p && p.enabled !== false)
     if (!providers.length) return null
 
     const contactMem = contact?.name ? this.memory.read(contact, { now: nowMs }) : null
@@ -8064,4 +8050,5 @@ module.exports = {
   checkMediaReplyGuardrails,
   pickHonestNoSignalFallback,
   gradeCommentSignals,
+  extractPremiseCoreTokens,
 }

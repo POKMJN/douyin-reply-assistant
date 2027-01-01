@@ -1,3 +1,22 @@
+## 抖音回复助手 v2.2.0（免费模型优先改造：记忆治乱、停用失效模型、账本清零修复）
+
+### 本版改进
+- **免费模型优先 & 模型启用开关**（`electron/ai-service.cjs`、`src/renderer/views/settings.js`、`src/renderer/main.js`）：
+  - 新增 `provider.enabled`（默认 `true`）及设置页“启用该模型”开关，停用失效的付费模型后不再轮询报错或触发冷却。
+  - 在免费 GLM 模式下继续跳过弱模型 `memory_delta`（防幻觉）与 `mineFacts`，同时保留严格过滤后的纯本地规则记忆（称呼、明确自报偏好、忌口），避免记忆彻底冻结。
+- **记忆治乱**（`electron/contact-memory.cjs`）：
+  - 新增 `isLowValueFactText()`，拦截截断残片（如温差数字残片）、纯动作/表情/媒体统计、视频内容误存个人经历与 OCR 乱码。
+  - 新增 `isEchoOfMyRecentReply()`，防止我方上一句回复被错标为对方来信写进 `recentSummary` 与规则记忆。
+  - 收紧 `mentionedEvents` 触发条件（移除单靠泛时间词触发）；`normalizeMemoryList()` 与 `formatMemoryPromptBlock()` 增强去前缀规范化去重，杜绝同一事实重复注入 prompt。
+- **修复两个核心基础 Bug**：
+  - `electron/storage.cjs`：修复 `deepMerge` 无法清空 `costLedger.byModel` / `byModule` / `entries` 的问题（传入 `{}` 现在正确替换清零）。
+  - `electron/ai-service.cjs`：修复 `extractPremiseCoreTokens` 把单字 `都` 放进虚词切分字符类导致 `成都` 等词被切碎丢弃的问题。
+
+### 验收数据
+- 新增 `tests/57-v220-free-model-and-memory.test.cjs`；桌面端全量单元测试与隐私检查全部通过，并附免费 GLM 模型实测结果。
+
+---
+
 ## 抖音回复助手 v2.1.3（隐私彻底脱敏与防泄漏闸门）
 
 ### 本版改进

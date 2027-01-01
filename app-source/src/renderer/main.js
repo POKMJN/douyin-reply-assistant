@@ -582,8 +582,9 @@ const ACTIONS = {
       const apiKey = document.getElementById('pv-key').value
       if (!name || !model || !baseUrl) throw new Error('名称、模型和接口地址不能为空')
       const capabilities = document.getElementById('pv-vision').checked ? ['vision'] : []
+      const enabled = document.getElementById('pv-enabled') ? document.getElementById('pv-enabled').checked : true
       const transcriptionModel = document.getElementById('pv-trans').value.trim()
-      const result = await api.ai.saveProvider({ index: index >= 0 ? index : undefined, name, model, baseUrl, apiKey, capabilities, transcriptionModel })
+      const result = await api.ai.saveProvider({ index: index >= 0 ? index : undefined, name, model, baseUrl, apiKey, enabled, capabilities, transcriptionModel })
       S.data.providers = result.providers
       S.providerEditing = null
       showNotice('模型已保存')
