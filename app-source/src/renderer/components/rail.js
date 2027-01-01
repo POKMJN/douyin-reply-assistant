@@ -48,9 +48,10 @@ function railHtml() {
         </button>`).join('')}
     </div>
     <div class="rail-bottom">
-      <div class="field">
+      <div class="field rail-account-wrap">
         <label class="rail-label">当前账号</label>
-        <select data-act-change="switch-account" title="切换账号">
+        <span class="rail-account-ico" aria-hidden="true">👤</span>
+        <select data-act-change="switch-account" title="切换账号：${esc((S.accounts.accounts || []).find((a) => a.id === S.accounts.active)?.name || '默认账号')}">
           ${(S.accounts.accounts || []).map((a) => `<option value="${esc(a.id)}" ${S.accounts.active === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}
         </select>
       </div>

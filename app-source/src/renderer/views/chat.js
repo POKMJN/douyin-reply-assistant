@@ -172,8 +172,17 @@ function renderChatBubbleBodyHtml(m) {
   </div>`
 }
 
+function fmtChatDateKey(iso) {
+  if (!iso) return ''
+  try {
+    const d = new Date(iso)
+    if (Number.isNaN(d.getTime())) return ''
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  } catch { return '' }
+}
+
 function chatStreamParts(contact) {
-  if (!contact) return { scope: '', sig: '', barHtml: '', bodyHtml: '' }
+  if (!contact) return { scope: '', sig: '', barHtml: '', jumpHtml: '', bodyHtml: '' }
   const allMsgs = (contact.learning?.messages || []).slice(-60)
   const inCount = allMsgs.filter((m) => m && m.role !== 'me').length
   const outCount = allMsgs.length - inCount
@@ -202,6 +211,22 @@ function chatStreamParts(contact) {
     </div>
     <button class="btn small" title="同步聊天记录" data-act="learn-contact" data-args='${esc(JSON.stringify({ name: contact.name }))}'>同步聊天记录</button>`
 
+  // 当「全部」底部连续多条都是我方发出、而更早存在对方来信时，给出显眼跳转提示避免误以为只显示我方
+  let jumpHtml = ''
+  if (filter === 'all' && inCount > 0) {
+    let trailingMe = 0
+    for (let i = allMsgs.length - 1; i >= 0; i -= 1) {
+      if (allMsgs[i]?.role === 'me') trailingMe += 1
+      else break
+    }
+    if (trailingMe >= 6) {
+      const lastIn = [...allMsgs].reverse().find((m) => m && m.role !== 'me')
+      const lastInDate = fmtChatDateKey(lastIn?.at)
+      jumpHtml = `<span class="chat-jump-text tnum">底部连续 ${trailingMe} 条为我方发出 · 更早有 ${inCount} 条对方来信${lastInDate ? `（最近 ${esc(lastInDate)}）` : ''}</span>
+        <button class="btn small" data-act="jump-last-contact">跳到最近对方</button>`
+    }
+  }
+
   let bodyHtml = ''
   if (!allMsgs.length) {
     if (preview) {
@@ -221,7 +246,14 @@ function chatStreamParts(contact) {
   } else if (!msgs.length) {
     bodyHtml = '<div class="muted" style="text-align:center;padding:18px 12px">当前筛选下暂无消息</div>'
   } else {
+    let prevDate = ''
     bodyHtml = msgs.map((m) => {
+      const dateKey = fmtChatDateKey(m?.at)
+      let sep = ''
+      if (dateKey && dateKey !== prevDate) {
+        prevDate = dateKey
+        sep = `<div class="chat-date-sep tnum">${esc(dateKey)}</div>`
+      }
       const isMe = m.role === 'me'
       const modeText = m.effectiveMode === 'full' ? '全面' : m.effectiveMode === 'economy' ? '经济' : defaultModeLabel
       const tierText = m.mediaTier ? ` · ${esc(m.mediaTier)}` : ''
@@ -230,13 +262,13 @@ function chatStreamParts(contact) {
       const trace = isMe
         ? `${m.model ? esc(m.model) : '我方'} · ${esc(modeText)}${tierText}${sourceText}${moodText}`
         : '对方'
-      return `<div class="msg-bubble ${isMe ? 'out' : 'in'}">
+      return `${sep}<div class="msg-bubble ${isMe ? 'out' : 'in'}">
         ${renderChatBubbleBodyHtml(m)}
         <div class="msg-meta tnum">${trace}${m.at ? ` · ${fmtShortTime(m.at)}` : ''}</div>
       </div>`
     }).join('')
   }
-  return { scope, sig, barHtml, bodyHtml }
+  return { scope, sig, barHtml, jumpHtml, bodyHtml }
 }
 
 function chatStreamHtml(contact) {
@@ -244,7 +276,7 @@ function chatStreamHtml(contact) {
   const parts = chatStreamParts(contact)
   S.lastChatStreamScope = parts.scope
   S.lastChatStreamSig = parts.sig
-  return `<div class="chat-stream-box" id="chat-stream-box"><div class="chat-stream-bar" id="chat-stream-bar">${parts.barHtml}</div><div class="chat-stream" id="chat-stream">${parts.bodyHtml}</div></div>`
+  return `<div class="chat-stream-box" id="chat-stream-box"><div class="chat-stream-bar" id="chat-stream-bar">${parts.barHtml}</div><div class="chat-jump-hint" id="chat-jump-hint">${parts.jumpHtml || ''}</div><div class="chat-stream" id="chat-stream">${parts.bodyHtml}</div></div>`
 }
 
 function contactProfilePanelHtml(contact) {

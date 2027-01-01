@@ -128,8 +128,8 @@ function memoryDrawerBodyHtml(contact) {
         </div>
       </div>` : ''}
     ${memoryEmotionSectionHtml(contact, memory)}
-    <div class="row" style="justify-content:space-between;margin-bottom:8px">
-      <div class="seg">
+    <div class="memory-tabs-row">
+      <div class="seg memory-tabs-seg">
         <button class="seg-btn ${S.memoryTab === 'facts' ? 'active' : ''}" data-act="memory-tab" data-args='{"tab":"facts"}'>长期事实</button>
         <button class="seg-btn ${S.memoryTab === 'topicLog' ? 'active' : ''}" data-act="memory-tab" data-args='{"tab":"topicLog"}'>中期话题</button>
         <button class="seg-btn ${S.memoryTab === 'mediaLog' ? 'active' : ''}" data-act="memory-tab" data-args='{"tab":"mediaLog"}'>视频</button>

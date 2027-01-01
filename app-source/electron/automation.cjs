@@ -3273,10 +3273,25 @@ class DouyinService {
     const current = index >= 0 ? contacts[index] : { ...fallback, id: fallback.id || name, name }
     const nowIso = new Date().toISOString()
     const visibleWithAt = visible.map((item) => (item.at ? item : { ...item, at: nowIso }))
-    const { messages: merged, added } = diffVisibleMessageHistory(current.learning?.messages, visibleWithAt)
+    let { messages: merged, added } = diffVisibleMessageHistory(current.learning?.messages, visibleWithAt)
     const addedContactMsgs = added
       .filter((item) => item.role === 'contact')
       .map((item) => ({ role: 'contact', text: item.text }))
+    // 兜底：若 DOM 仅抓到旧文字气泡而漏掉了最新视频/表情/商品等富媒体来信，按 preview 补入对方消息，避免「全部」长期只剩我方记录
+    const previewText = String(contact?.preview || '').replace(/\s+/g, ' ').trim()
+    const isMediaPreview = /^(?:分享\s*\[?(?:视频|图片|图文|图集|商品|链接|卡片)\]?|\[(?:视频|图片|图文|图集|表情|动画表情|贴纸|语音|音频|媒体)\]|私信了你：分享给你商品)/i.test(previewText)
+    const lastMerged = merged[merged.length - 1]
+    if (
+      addedContactMsgs.length === 0
+      && contact?.fromMe !== true
+      && isMediaPreview
+      && (!lastMerged || lastMerged.role !== 'contact' || lastMerged.text !== previewText)
+    ) {
+      const mediaEntry = { role: 'contact', text: previewText, at: nowIso }
+      merged = [...merged, mediaEntry].slice(-80)
+      added = [...added, mediaEntry]
+      addedContactMsgs.push({ role: 'contact', text: previewText })
+    }
     if (added.length === 0 && index >= 0) {
       this.log('burst_ingest', `${name} 连发整段入账完成：新增 0 条（对方 0 条）`, {
         name,

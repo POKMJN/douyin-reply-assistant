@@ -22,7 +22,7 @@
 /* 对话页三栏 */
 .chat-split { display: flex; gap: 12px; flex: 1 1 auto; height: 100%; min-height: 0; position: relative; }
 .contact-list {
-  width: clamp(168px, 19vw, 250px); min-width: 168px; display: flex; flex-direction: column;
+  flex: 0 0 clamp(168px, 19vw, 250px); width: clamp(168px, 19vw, 250px); min-width: 168px; display: flex; flex-direction: column;
   background: var(--panel); border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
 }
 .contact-list .list-scroll { flex: 1; overflow-y: auto; overflow-x: hidden; }
@@ -63,12 +63,24 @@
 .chat-composer #manual-text { min-height: 52px; max-height: 160px; }
 .chat-composer-foot { display: flex; align-items: center; gap: 8px; margin-top: 7px; min-width: 0; }
 .chat-composer-hint { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
-.msg-bubble { max-width: 82%; padding: 6px 10px; border-radius: 10px; font-size: 12.5px; line-height: 1.45; }
+.chat-jump-hint {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0;
+  padding: 5px 10px; font-size: 11.5px; color: var(--text-dim);
+  background: var(--panel); border-bottom: 1px solid var(--border);
+}
+.chat-jump-hint:empty { display: none; }
+.chat-jump-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-date-sep {
+  align-self: center; font-size: 11px; color: var(--text-dim);
+  background: var(--panel-2); border: 1px solid var(--border); border-radius: 999px;
+  padding: 1px 10px; margin: 4px 0;
+}
+.msg-bubble { max-width: 82%; padding: 6px 10px; border-radius: 10px; font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere; word-break: break-word; }
 .msg-bubble.in { align-self: flex-start; background: var(--panel-2); border: 1px solid var(--border); }
 .msg-bubble.out { align-self: flex-end; background: var(--accent-weak); border: 1px solid var(--border); }
 .msg-meta { font-size: 11px; color: var(--text-dim); margin-top: 2px; }
 .msg-media-card {
-  display: flex; align-items: center; gap: 8px; padding: 4px 2px; min-width: 150px;
+  display: flex; align-items: center; gap: 8px; padding: 4px 2px; min-width: 150px; max-width: 100%;
 }
 .msg-media-tag {
   display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0;
@@ -87,9 +99,12 @@
 /* 记忆抽屉右栏 */
 .memory-drawer-backdrop { display: none; }
 .memory-drawer {
-  width: clamp(236px, 23vw, 330px); min-width: 236px; display: flex; flex-direction: column;
+  flex: 0 0 clamp(268px, 24vw, 336px); width: clamp(268px, 24vw, 336px); min-width: 268px; display: flex; flex-direction: column;
   background: var(--panel); border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
 }
+.memory-tabs-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 8px; flex-wrap: nowrap; }
+.memory-tabs-seg { min-width: 0; }
+.memory-tabs-seg .seg-btn { padding: 0 7px; font-size: 11.5px; }
 .memory-drawer.is-docked-collapsed { display: none; }
 @media (max-width: 1119px) {
   .memory-drawer-backdrop {
@@ -107,7 +122,7 @@
   .memory-drawer.is-overlay-open { transform: translateX(0); }
 }
 @media (max-width: 1019px) {
-  .contact-list { width: 180px; min-width: 180px; }
+  .contact-list { flex: 0 0 180px; width: 180px; min-width: 180px; }
 }
 .memory-drawer-hd {
   padding: 9px 12px; border-bottom: 1px solid var(--border);

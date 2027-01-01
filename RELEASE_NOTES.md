@@ -1,3 +1,24 @@
+## 抖音回复助手 v2.3.4（修复「全部」视口只见我方消息的体验与漏抓、修复 `更多` 菜单被刷新关闭及多项实机 UI 瑕疵）
+
+### 本版修复与改进
+- **「全部」视图增加日期分割线 +「跳到最近对方」引导条**（`src/renderer/views/chat.js`、`store.js`、`main.js`、`views.css`）：
+  - 消息流按日插入 `.chat-date-sep` 日期胶囊，清楚区分历史与今日。
+  - 当「全部」底部连续 `≥6` 条均为我方发出、而更早存在对方来信时，消息框顶部常驻提示条（例如 `底部连续 51 条为我方发出 · 更早有 9 条对方来信（最近 2026-12-18）`）并提供 **`跳到最近对方`** 按钮，一键定位到最近一条对方消息且保留当前位置不被刷回底部。
+- **修复富媒体来信漏入账导致「全部」只剩我方记录**（`electron/automation.cjs`）：
+  - 在 `ingestIncomingMessages()` 中增加富媒体 `preview`（`分享[视频]` / `[表情]` / `[图片]` / `[语音]` / `分享[商品]` 等）幂等兜底：当可见 DOM 仅抓到旧文字气泡而漏掉最新富媒体来信时，自动补记该条 `contact` 消息（严格防止与末尾同条重复）。
+- **修复实机交互审计发现的 2 个真实 Bug**：
+  - `main.js`：当 `#chat-more-menu`（`更多 ▾`）处于打开状态时，后台刷新不再重绘 `#chat-header-status`，防止菜单被自动关闭。
+  - `views.css`、`memory-drawer.js`：为 `.contact-list` 与 `.memory-drawer` 增加 `flex-shrink: 0`（右栏最小宽度 `268px`），并为 `.memory-tabs-row` 锁定单行排版、为 `.msg-bubble` 增加 `overflow-wrap: anywhere`，防止长商品卡片挤窄右栏导致 `清空` 按钮换行。
+- **修复 3 个界面细节瑕疵**：
+  - `utils/format.js`：补全 12 个运行日志事件中文标签（`queue_enqueued`、`queue_drained`、`burst_ingest`、`video_comments_captured`、`video_discovery_frames`、`video_discovery_diag`、`think_tag_guard_stripped`、`ai_memory_mining_skipped_glm`、`media_guard_regen_triggered`、`media_guard_regen_exhausted`、`media_no_signal_skipped`、`m_abort_insufficient`）。
+  - `views/train.js`：修复训练场左侧 `风格归纳` 标签纵向换行。
+  - `components/rail.js`、`layout.css`：修复窄屏 `64px` 左栏底部账号切换下拉框截断为单字的问题，改为居中图标叠加透明原生下拉框。
+
+### 验收数据
+- 更新 `tests/60-v232-ui-scroll-and-memory.test.cjs`，新增 `tests/62-v234-gui-audit-fixes.test.cjs`；桌面端全量单元测试与隐私检查全部通过。
+
+---
+
 ## 抖音回复助手 v2.3.3（视频/表情/媒体卡片化展示、抓全非文本消息、修复“对方最近”误标与左侧溢出）
 
 ### 本版修复与改进

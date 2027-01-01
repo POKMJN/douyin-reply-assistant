@@ -176,6 +176,7 @@ function scrollChatStreamToBottom() {
 
 function patchChatStreamIncremental(contact) {
   const barEl = document.getElementById('chat-stream-bar')
+  const jumpEl = document.getElementById('chat-jump-hint')
   const streamEl = document.getElementById('chat-stream')
   if (!barEl || !streamEl || typeof chatStreamParts !== 'function') return false
   const parts = chatStreamParts(contact)
@@ -185,6 +186,7 @@ function patchChatStreamIncremental(contact) {
   const prevTop = streamEl.scrollTop
   const prevHeight = streamEl.scrollHeight
   barEl.innerHTML = parts.barHtml
+  if (jumpEl) jumpEl.innerHTML = parts.jumpHtml || ''
   streamEl.innerHTML = parts.bodyHtml
   S.lastChatStreamScope = parts.scope
   S.lastChatStreamSig = parts.sig

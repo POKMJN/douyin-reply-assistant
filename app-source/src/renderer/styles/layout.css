@@ -50,6 +50,7 @@ button:disabled { cursor: not-allowed; opacity: 0.48; }
 .rail-badge.is-badge-err { background: var(--trip-solid); color: #fff; }
 .rail-badge.is-badge-warn { background: var(--warn-bg); color: var(--warn-text); border: 1px solid var(--warn-border); }
 .rail-bottom { border-top: 1px solid var(--border); padding: 10px; }
+.rail-account-ico { display: none; }
 
 /* 主内容区 */
 .main { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--bg); }
@@ -89,8 +90,10 @@ button:disabled { cursor: not-allowed; opacity: 0.48; }
   .rail-brand-title, .rail-brand-meta small, .rail-label { display: none; }
   .rail-item { justify-content: center; padding: 0 6px; position: relative; }
   .rail-item .rail-badge { position: absolute; top: 3px; right: 4px; padding: 0 4px; font-size: 10px; line-height: 1.3; }
-  .rail-bottom { padding: 8px 4px; }
-  .rail-bottom select { font-size: 11px; padding: 4px 2px; }
+  .rail-bottom { padding: 8px 6px; }
+  .rail-account-wrap { position: relative; align-items: center; justify-content: center; width: 100%; height: 32px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-2); }
+  .rail-account-ico { display: inline-flex; font-size: 14px; pointer-events: none; }
+  .rail-bottom select { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; }
   .topbar { padding: 7px 10px; gap: 5px; }
   .topbar h2 { font-size: 15px; }
   .pill { padding: 2px 6px; font-size: 11px; }

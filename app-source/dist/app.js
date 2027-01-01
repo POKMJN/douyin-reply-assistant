@@ -1007,6 +1007,11 @@ spark_sent: '问候已发送', spark_fill_skipped: '问候跳过', spark_fill_fa
 spark_task_sent: '续火花已发', spark_task_skipped: '续火花跳过', spark_task_draft_skipped: '续火花无文案', spark_task_rejected: '续火花拦截', spark_task_failed: '续火花失败', spark_task_scan_error: '续火花异常', spark_task_draft_opener_rejected: '续火花开场拦截', spark_task_draft_fabrication_rejected: '续火花防编造拦截',
 ai_companion_draft: '伴聊草稿', companion_sent: '伴聊已发送', companion_error: '伴聊失败',
 verification_required: '需要安全验证', verification_cleared: '验证已通过',
+queue_enqueued: '消息入队', queue_drained: '队列处理', burst_ingest: '连发入账',
+video_comments_captured: '读取视频评论', video_discovery_frames: '捕获视频正片', video_discovery_diag: '视频捕获诊断',
+think_tag_guard_stripped: '剥离思考残留', ai_memory_mining_skipped_glm: '免费模型跳过记忆提炼',
+media_guard_regen_triggered: '媒体守卫重试', media_guard_regen_exhausted: '媒体守卫兜底',
+media_no_signal_skipped: '无信号媒体跳过', m_abort_insufficient: '证据不足中止',
 memory_hygiene: '内存自动优化',
 crash: '异常', app_boot: '启动',
 }
@@ -1307,6 +1312,7 @@ return true
 }
 function patchChatStreamIncremental(contact) {
 const barEl = document.getElementById('chat-stream-bar')
+const jumpEl = document.getElementById('chat-jump-hint')
 const streamEl = document.getElementById('chat-stream')
 if (!barEl || !streamEl || typeof chatStreamParts !== 'function') return false
 const parts = chatStreamParts(contact)
@@ -1316,6 +1322,7 @@ const wasNearBottom = scopeChanged || S.chatPinnedToBottom || (streamEl.scrollHe
 const prevTop = streamEl.scrollTop
 const prevHeight = streamEl.scrollHeight
 barEl.innerHTML = parts.barHtml
+if (jumpEl) jumpEl.innerHTML = parts.jumpHtml || ''
 streamEl.innerHTML = parts.bodyHtml
 S.lastChatStreamScope = parts.scope
 S.lastChatStreamSig = parts.sig
@@ -1544,9 +1551,10 @@ return `<div class="rail">
         </button>`).join('')}
     </div>
     <div class="rail-bottom">
-      <div class="field">
+      <div class="field rail-account-wrap">
         <label class="rail-label">当前账号</label>
-        <select data-act-change="switch-account" title="切换账号">
+        <span class="rail-account-ico" aria-hidden="true">👤</span>
+        <select data-act-change="switch-account" title="切换账号：${esc((S.accounts.accounts || []).find((a) => a.id === S.accounts.active)?.name || '默认账号')}">
           ${(S.accounts.accounts || []).map((a) => `<option value="${esc(a.id)}" ${S.accounts.active === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}
         </select>
       </div>
@@ -1677,8 +1685,8 @@ return `
         </div>
       </div>` : ''}
     ${memoryEmotionSectionHtml(contact, memory)}
-    <div class="row" style="justify-content:space-between;margin-bottom:8px">
-      <div class="seg">
+    <div class="memory-tabs-row">
+      <div class="seg memory-tabs-seg">
         <button class="seg-btn ${S.memoryTab === 'facts' ? 'active' : ''}" data-act="memory-tab" data-args='{"tab":"facts"}'>长期事实</button>
         <button class="seg-btn ${S.memoryTab === 'topicLog' ? 'active' : ''}" data-act="memory-tab" data-args='{"tab":"topicLog"}'>中期话题</button>
         <button class="seg-btn ${S.memoryTab === 'mediaLog' ? 'active' : ''}" data-act="memory-tab" data-args='{"tab":"mediaLog"}'>视频</button>
@@ -2202,8 +2210,16 @@ return `<div class="msg-media-card is-${card.kind}">
     </div>
   </div>`
 }
+function fmtChatDateKey(iso) {
+if (!iso) return ''
+try {
+const d = new Date(iso)
+if (Number.isNaN(d.getTime())) return ''
+return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+} catch { return '' }
+}
 function chatStreamParts(contact) {
-if (!contact) return { scope: '', sig: '', barHtml: '', bodyHtml: '' }
+if (!contact) return { scope: '', sig: '', barHtml: '', jumpHtml: '', bodyHtml: '' }
 const allMsgs = (contact.learning?.messages || []).slice(-60)
 const inCount = allMsgs.filter((m) => m && m.role !== 'me').length
 const outCount = allMsgs.length - inCount
@@ -2230,6 +2246,20 @@ const barHtml = `<span class="muted tnum chat-stream-count">${allMsgs.length} �
       <button class="seg-btn${filter === 'me' ? ' active' : ''}" data-act="chat-filter" data-args='${esc(JSON.stringify({ filter: 'me' }))}'>我方</button>
     </div>
     <button class="btn small" title="同步聊天记录" data-act="learn-contact" data-args='${esc(JSON.stringify({ name: contact.name }))}'>同步聊天记录</button>`
+let jumpHtml = ''
+if (filter === 'all' && inCount > 0) {
+let trailingMe = 0
+for (let i = allMsgs.length - 1; i >= 0; i -= 1) {
+if (allMsgs[i]?.role === 'me') trailingMe += 1
+else break
+}
+if (trailingMe >= 6) {
+const lastIn = [...allMsgs].reverse().find((m) => m && m.role !== 'me')
+const lastInDate = fmtChatDateKey(lastIn?.at)
+jumpHtml = `<span class="chat-jump-text tnum">底部连续 ${trailingMe} 条为我方发出 · 更早有 ${inCount} 条对方来信${lastInDate ? `（最近 ${esc(lastInDate)}）` : ''}</span>
+        <button class="btn small" data-act="jump-last-contact">跳到最近对方</button>`
+}
+}
 let bodyHtml = ''
 if (!allMsgs.length) {
 if (preview) {
@@ -2249,7 +2279,14 @@ bodyHtml = '<div class="muted" style="text-align:center;padding:18px 12px">暂�
 } else if (!msgs.length) {
 bodyHtml = '<div class="muted" style="text-align:center;padding:18px 12px">当前筛选下暂无消息</div>'
 } else {
+let prevDate = ''
 bodyHtml = msgs.map((m) => {
+const dateKey = fmtChatDateKey(m?.at)
+let sep = ''
+if (dateKey && dateKey !== prevDate) {
+prevDate = dateKey
+sep = `<div class="chat-date-sep tnum">${esc(dateKey)}</div>`
+}
 const isMe = m.role === 'me'
 const modeText = m.effectiveMode === 'full' ? '全面' : m.effectiveMode === 'economy' ? '经济' : defaultModeLabel
 const tierText = m.mediaTier ? ` · ${esc(m.mediaTier)}` : ''
@@ -2258,20 +2295,20 @@ const moodText = m.mood === 'low' ? ' · mood:low' : ''
 const trace = isMe
 ? `${m.model ? esc(m.model) : '我方'} · ${esc(modeText)}${tierText}${sourceText}${moodText}`
 : '对方'
-return `<div class="msg-bubble ${isMe ? 'out' : 'in'}">
+return `${sep}<div class="msg-bubble ${isMe ? 'out' : 'in'}">
         ${renderChatBubbleBodyHtml(m)}
         <div class="msg-meta tnum">${trace}${m.at ? ` · ${fmtShortTime(m.at)}` : ''}</div>
       </div>`
 }).join('')
 }
-return { scope, sig, barHtml, bodyHtml }
+return { scope, sig, barHtml, jumpHtml, bodyHtml }
 }
 function chatStreamHtml(contact) {
 if (!contact) return ''
 const parts = chatStreamParts(contact)
 S.lastChatStreamScope = parts.scope
 S.lastChatStreamSig = parts.sig
-return `<div class="chat-stream-box" id="chat-stream-box"><div class="chat-stream-bar" id="chat-stream-bar">${parts.barHtml}</div><div class="chat-stream" id="chat-stream">${parts.bodyHtml}</div></div>`
+return `<div class="chat-stream-box" id="chat-stream-box"><div class="chat-stream-bar" id="chat-stream-bar">${parts.barHtml}</div><div class="chat-jump-hint" id="chat-jump-hint">${parts.jumpHtml || ''}</div><div class="chat-stream" id="chat-stream">${parts.bodyHtml}</div></div>`
 }
 function contactProfilePanelHtml(contact) {
 if (!contact || !S.profileEditing) return ''
@@ -2676,9 +2713,9 @@ return `<div class="ov-grid" style="grid-template-columns:300px 1fr;align-items:
       </div>
       <button class="btn small" data-act="train-new-contact" style="width:100%;margin-bottom:10px">新建训练对象</button>
       <div class="g-list" style="border:1px solid var(--border);border-radius:10px;background:var(--panel-2)">
-        <div class="g-row compact"><span class="muted">已学样例</span><span class="spacer"></span><span class="tnum">${examples.length} 条</span></div>
-        <div class="g-row compact"><span class="muted">历史消息</span><span class="spacer"></span><span class="tnum">${learning.messages?.length || 0} 条</span></div>
-        <div class="g-row compact"><span class="muted">风格归纳</span><span class="spacer"></span><span>${esc(styleSummary)}</span></div>
+        <div class="g-row compact"><span class="muted" style="white-space:nowrap;flex-shrink:0">已学样例</span><span class="spacer"></span><span class="tnum" style="white-space:nowrap">${examples.length} 条</span></div>
+        <div class="g-row compact"><span class="muted" style="white-space:nowrap;flex-shrink:0">历史消息</span><span class="spacer"></span><span class="tnum" style="white-space:nowrap">${learning.messages?.length || 0} 条</span></div>
+        <div class="g-row compact" style="align-items:flex-start"><span class="muted" style="white-space:nowrap;flex-shrink:0">风格归纳</span><span class="spacer"></span><span style="text-align:right;word-break:break-word">${esc(styleSummary)}</span></div>
       </div>
     </div>
     <div class="panel">
@@ -3202,7 +3239,8 @@ const searchEl = document.getElementById('contact-search')
 if (searchEl) S.contactSearch = searchEl.value
 patchContainer('contact-list-scroll', contactListItems())
 const contact = (S.data.contacts || []).find((c) => c.name === S.selected)
-patchSlot('chat-header-status', chatHeaderStatusHtml(contact))
+const moreMenu = document.getElementById('chat-more-menu')
+if (!moreMenu || !moreMenu.open) patchSlot('chat-header-status', chatHeaderStatusHtml(contact))
 patchChatStreamIncremental(contact)
 patchSlot('chat-composer-status', chatComposerStatusHtml(contact))
 patchContainer('memory-drawer-body', memoryDrawerBodyHtml(contact))
@@ -3393,6 +3431,15 @@ S.chatFilter = filter === 'contact' || filter === 'me' ? filter : 'all'
 S.chatPinnedToBottom = true
 render()
 scrollChatStreamToBottom()
+},
+'jump-last-contact'() {
+const stream = document.getElementById('chat-stream')
+if (!stream) return
+const incoming = [...stream.querySelectorAll('.msg-bubble.in')]
+if (!incoming.length) return
+const target = incoming[incoming.length - 1]
+S.chatPinnedToBottom = false
+target.scrollIntoView({ behavior: 'smooth', block: 'center' })
 },
 async 'cycle-theme'() {
 const order = ['auto', 'light', 'dark']

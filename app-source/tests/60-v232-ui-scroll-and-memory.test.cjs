@@ -74,7 +74,7 @@ test('v2.3.2: responsive chat layout removes 460px cap, declutters header with m
   assert.ok(!viewsCss.includes('max-height: 460px'), '不得保留固定 460px 上限导致窗口拉高后大块留白')
   assert.ok(viewsCss.includes('max-height: none'))
   assert.ok(viewsCss.includes('clamp(168px, 19vw, 250px)'))
-  assert.ok(viewsCss.includes('clamp(236px, 23vw, 330px)'))
+  assert.ok(viewsCss.includes('clamp(268px, 24vw, 336px)'))
   assert.ok(compCss.includes('.more-menu-pop'))
   assert.ok(chatJs.includes('class="more-menu"'))
   assert.ok(chatJs.includes('class="seg chat-filter-seg"'))

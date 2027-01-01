@@ -26,9 +26,9 @@ function trainView() {
       </div>
       <button class="btn small" data-act="train-new-contact" style="width:100%;margin-bottom:10px">新建训练对象</button>
       <div class="g-list" style="border:1px solid var(--border);border-radius:10px;background:var(--panel-2)">
-        <div class="g-row compact"><span class="muted">已学样例</span><span class="spacer"></span><span class="tnum">${examples.length} 条</span></div>
-        <div class="g-row compact"><span class="muted">历史消息</span><span class="spacer"></span><span class="tnum">${learning.messages?.length || 0} 条</span></div>
-        <div class="g-row compact"><span class="muted">风格归纳</span><span class="spacer"></span><span>${esc(styleSummary)}</span></div>
+        <div class="g-row compact"><span class="muted" style="white-space:nowrap;flex-shrink:0">已学样例</span><span class="spacer"></span><span class="tnum" style="white-space:nowrap">${examples.length} 条</span></div>
+        <div class="g-row compact"><span class="muted" style="white-space:nowrap;flex-shrink:0">历史消息</span><span class="spacer"></span><span class="tnum" style="white-space:nowrap">${learning.messages?.length || 0} 条</span></div>
+        <div class="g-row compact" style="align-items:flex-start"><span class="muted" style="white-space:nowrap;flex-shrink:0">风格归纳</span><span class="spacer"></span><span style="text-align:right;word-break:break-word">${esc(styleSummary)}</span></div>
       </div>
     </div>
     <div class="panel">

@@ -71,7 +71,8 @@ function refreshDynamic() {
     if (searchEl) S.contactSearch = searchEl.value
     patchContainer('contact-list-scroll', contactListItems())
     const contact = (S.data.contacts || []).find((c) => c.name === S.selected)
-    patchSlot('chat-header-status', chatHeaderStatusHtml(contact))
+    const moreMenu = document.getElementById('chat-more-menu')
+    if (!moreMenu || !moreMenu.open) patchSlot('chat-header-status', chatHeaderStatusHtml(contact))
     patchChatStreamIncremental(contact)
     patchSlot('chat-composer-status', chatComposerStatusHtml(contact))
     patchContainer('memory-drawer-body', memoryDrawerBodyHtml(contact))
@@ -270,6 +271,15 @@ const ACTIONS = {
     S.chatPinnedToBottom = true
     render()
     scrollChatStreamToBottom()
+  },
+  'jump-last-contact'() {
+    const stream = document.getElementById('chat-stream')
+    if (!stream) return
+    const incoming = [...stream.querySelectorAll('.msg-bubble.in')]
+    if (!incoming.length) return
+    const target = incoming[incoming.length - 1]
+    S.chatPinnedToBottom = false
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' })
   },
   async 'cycle-theme'() {
     const order = ['auto', 'light', 'dark']

@@ -19,6 +19,11 @@ const LOG_LABELS = {
   spark_task_sent: '续火花已发', spark_task_skipped: '续火花跳过', spark_task_draft_skipped: '续火花无文案', spark_task_rejected: '续火花拦截', spark_task_failed: '续火花失败', spark_task_scan_error: '续火花异常', spark_task_draft_opener_rejected: '续火花开场拦截', spark_task_draft_fabrication_rejected: '续火花防编造拦截',
   ai_companion_draft: '伴聊草稿', companion_sent: '伴聊已发送', companion_error: '伴聊失败',
   verification_required: '需要安全验证', verification_cleared: '验证已通过',
+  queue_enqueued: '消息入队', queue_drained: '队列处理', burst_ingest: '连发入账',
+  video_comments_captured: '读取视频评论', video_discovery_frames: '捕获视频正片', video_discovery_diag: '视频捕获诊断',
+  think_tag_guard_stripped: '剥离思考残留', ai_memory_mining_skipped_glm: '免费模型跳过记忆提炼',
+  media_guard_regen_triggered: '媒体守卫重试', media_guard_regen_exhausted: '媒体守卫兜底',
+  media_no_signal_skipped: '无信号媒体跳过', m_abort_insufficient: '证据不足中止',
   memory_hygiene: '内存自动优化',
   crash: '异常', app_boot: '启动',
 }
