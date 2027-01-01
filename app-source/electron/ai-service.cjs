@@ -2261,6 +2261,111 @@ function pickHonestNoSignalFallback(contactName = '', nowMs = Date.now(), fallba
   return HONEST_NO_SIGNAL_FALLBACKS[idx]
 }
 
+// ---- v2.3.5 护栏耗尽兜底：再生 1 次仍被拦截时不再静默丢弃 owed 回复 ----
+// 2027-01-01 14:46 某联系人分享媒体（信号充足），两稿先后命中
+// media_near_duplicate_prefix4 后被静默跳过、没发。修复：回退中性收据句正常发出。
+// 收据池只确认收到：不评价内容、不声称看过细节、不带时间词/黑名单词/泛评价，
+// 信号充足时也绝不用「没加载出来」类假话；metadata 类同样用收据池。
+// disableJoke/moodLow 用素子池；timeline_discarded 用简短收住。
+// 选句逐句过完整护栏（媒体/metadata/退役锚点/时间/timeline/质量/召回/格式/中文），
+// 首个全过胜出；池子全被刷掉才保留静默并记 fallbackPoolExhausted。
+const MEDIA_GUARD_FALLBACKS = [
+  '嗯，这个收到了呀',
+  '收到啦，你接着说呀',
+  '好嘞，这条我接住了',
+  '嗯嗯，我接上啦',
+  '哦，收到啦，你说',
+  '哎，这条我收下了',
+  '嗯哼，收到，你继续',
+  '得嘞，接着讲呀',
+  '好哇，继续说呀',
+  '来啦，这条接住了',
+  '收到收到，你接着讲',
+  '嗯，我这边接上了',
+]
+const MEDIA_GUARD_PLAIN_FALLBACKS = [
+  '嗯，这个收到了呀',
+  '收到啦，你接着说呀',
+  '好嘞，这条我接住了',
+  '嗯嗯，我接上啦',
+  '哦，收到啦，你说',
+  '嗯，我这边接上了',
+]
+const TIMELINE_GUARD_FALLBACKS = [
+  '好嘞，先这样呀',
+  '嗯，先这样吧',
+  '行，那就先这样',
+  '好，先收住啦',
+  '嗯嗯，就先到这儿',
+  '得，先这么定啦',
+]
+
+function mediaGuardFallbackPoolForReason(reason = '', incoming = '', { plain = false } = {}) {
+  const r = String(reason || '')
+  if (r === 'timeline_guard_discarded') {
+    const closing = pickShortClosingFallback(incoming)
+    return { poolKind: 'timeline_closing', pool: [...new Set([closing, ...TIMELINE_GUARD_FALLBACKS])] }
+  }
+  return {
+    poolKind: plain ? 'media_receipt_plain' : 'media_receipt',
+    pool: [...(plain ? MEDIA_GUARD_PLAIN_FALLBACKS : MEDIA_GUARD_FALLBACKS)],
+  }
+}
+
+// 纯函数选句：rotationSeed 决定轮换起点（台账计数），excludeTexts 为本人近期已用兜底句，
+// validateCandidate 为调用方注入的完整护栏校验（返回 {blocked, reason, hit}）。
+// 全过才胜出；全被刷掉返回 text:'' + exhausted:true，由调用方记日志后静默。
+function pickMediaGuardFallbackText({
+  reason = '',
+  incoming = '',
+  media = {},
+  hasVideoUnderstanding = false,
+  recentReplies = [],
+  excludeTexts = [],
+  rotationSeed = 0,
+  plain = false,
+  validateCandidate = null,
+} = {}) {
+  const { poolKind, pool } = mediaGuardFallbackPoolForReason(reason, incoming, { plain })
+  const candidates = [...new Set(pool)]
+  const excluded = new Set((Array.isArray(excludeTexts) ? excludeTexts : []).map((t) => String(t || '').trim()).filter(Boolean))
+  const recents = (Array.isArray(recentReplies) ? recentReplies : []).slice(-8)
+  const candidateRejections = []
+  const checkCandidate = (text) => {
+    const mediaGuard = checkMediaReplyGuardrails(text, { media, hasVideoUnderstanding, recentReplies: recents })
+    if (mediaGuard.blocked) return { blocked: true, reason: mediaGuard.reason, hit: mediaGuard.hit || '' }
+    if (String(reason || '').startsWith('metadata_only')) {
+      const meta = hasMetadataOnlyContentFabrication(text, {
+        title: media?.videoPageTitle || media?.title || '',
+        description: media?.videoPageDescription || media?.description || '',
+      })
+      if (meta.fabricated) return { blocked: true, reason: meta.reason, hit: meta.hitToken || '' }
+    }
+    if (typeof validateCandidate === 'function') {
+      const extra = validateCandidate(text)
+      if (extra?.blocked) return { blocked: true, reason: extra.reason || 'candidate_guard', hit: extra.hit || '' }
+    }
+    return { blocked: false, reason: '', hit: '' }
+  }
+  const seed = candidates.length ? Math.abs(Math.trunc(Number(rotationSeed) || 0)) % candidates.length : 0
+  const rotated = candidates.map((_, i) => candidates[(seed + i) % candidates.length])
+  // 第一轮避开本人近期已用句（轮换防同文案），第二轮放宽 exclude 但仍须全过护栏
+  for (const respectExclude of [true, false]) {
+    for (const text of rotated) {
+      if (respectExclude && excluded.has(text)) {
+        if (!candidateRejections.some((r) => r.text === text)) candidateRejections.push({ text, reason: 'rotation_excluded', hit: '' })
+        continue
+      }
+      const verdict = checkCandidate(text)
+      if (!verdict.blocked) return { text, poolKind, tier: respectExclude ? 1 : 2, candidateRejections, exhausted: false }
+      if (!candidateRejections.some((r) => r.text === text && r.reason === verdict.reason)) {
+        candidateRejections.push({ text, reason: verdict.reason, hit: verdict.hit })
+      }
+    }
+  }
+  return { text: '', poolKind, tier: 0, candidateRejections, exhausted: true }
+}
+
 // ---- v1.3.3 长期记忆 facts 污染分类、存量清理与同义合并 ----
 const FACT_ENGLISH_LEAK_RE = /(?:Given the instructions|Is there anything new confirmed|I've already established|Let me\b|Note:|Analysis:|Summary:|Based on the conversation|Here are the extracted|already mentioned|no new facts)/i
 const FACT_ENGLISH_MULTI_WORD_RE = /[a-zA-Z]{2,}(?:\s+[a-zA-Z'’]{2,}){3,}/
@@ -3510,6 +3615,35 @@ class AiService {
       this.storage?.update?.({ fallbackGreetingLedger: nextLedger })
     } catch { /* 台账写失败不阻塞兜底本身 */ }
     return text
+  }
+
+  // v2.3.5：护栏耗尽兜底选句 + 持久化轮换台账（mediaGuardFallbackLedger）。
+  // 本人已用兜底句计数作轮换起点、近 6 句排除，保证连续兜底不重句；台账写失败不阻塞发出。
+  pickMediaGuardFallback(contactName = '', { reason = '', incoming = '', media = {}, hasVideoUnderstanding = false, recentReplies = [], nowMs = Date.now(), plain = false, validateCandidate = null } = {}) {
+    const name = String(contactName || '').trim()
+    let ledger = []
+    try {
+      const state = this.storage?.get?.() || {}
+      ledger = Array.isArray(state.mediaGuardFallbackLedger) ? state.mediaGuardFallbackLedger : []
+    } catch { ledger = [] }
+    const own = ledger.filter((entry) => entry && String(entry.name || '') === name && entry.text)
+    const picked = pickMediaGuardFallbackText({
+      reason,
+      incoming,
+      media,
+      hasVideoUnderstanding,
+      recentReplies,
+      excludeTexts: own.slice(-6).map((entry) => entry.text),
+      rotationSeed: own.length,
+      plain,
+      validateCandidate,
+    })
+    if (!picked.text) return picked
+    try {
+      const nextLedger = [...ledger, { name, reason: String(reason || ''), poolKind: picked.poolKind, tier: picked.tier, text: picked.text, at: new Date(nowMs).toISOString() }].slice(-200)
+      this.storage?.update?.({ mediaGuardFallbackLedger: nextLedger })
+    } catch { /* 台账写失败不阻塞兜底本身 */ }
+    return picked
   }
 
   // v1.3.7：存量垃圾 facts 幂等迁移。清理前完整备份被清条目到数据目录带时间戳 JSON，
@@ -5885,37 +6019,121 @@ class AiService {
             detail: { name: contact?.name || '', channel: 'reply', rejectedText: text, actions: guardBlock.actions, model: provider.model },
           })
         }
+        // v2.3.5：护栏耗尽不再静默丢弃 owed 回复——回退中性收据句正常发出。
+        // 候选句逐句过完整护栏；publicComment 媒体类保持静默；池全被刷掉才静默并记 exhausted。
+        const validateGuardFallbackCandidate = (candidate) => {
+          if (hasThinkingTagLeak(candidate) || !isValidChineseChatReply(candidate)) {
+            return { blocked: true, reason: 'invalid_chinese_or_think_leak', hit: '' }
+          }
+          const leak = detectFormatLeak(candidate)
+          if (leak.leaked) return { blocked: true, reason: 'format_leak', hit: leak.reason || '' }
+          if (isReasoningLeak(candidate)) return { blocked: true, reason: 'reasoning_leak', hit: '' }
+          const quality = replyQualityIssues(candidate, hasMediaContext, contactWithTone._allowEmoji, { disableJoke: contactWithTone._disableJoke })
+          if (quality.length) return { blocked: true, reason: 'reply_quality', hit: quality.join('、') }
+          if (!publicComment) {
+            const recall = checkMemoryRecallGuard(candidate, contactMemory, safeContact?.learning, nowMs)
+            if (recall.blocked) return { blocked: true, reason: 'ungrounded_memory_recall', hit: recall.reason || '' }
+            const anchorState = pilotCtx ? pilotCtx.settledWarmthState : pickTopicWarmthState(contactMemory, safeContact)
+            const anchorMsgs = pilotCtx ? pilotCtx.allMessages : (Array.isArray(safeContact?.learning?.messages) ? safeContact.learning.messages : [])
+            const anchor = checkRetiredAndAnchorGuard(candidate, {
+              topicWarmthState: anchorState,
+              messages: anchorMsgs,
+              facts: safeContact?.learning?.facts || [],
+              memory: contactMemory,
+              now: nowMs,
+            })
+            if (anchor.blocked) return { blocked: true, reason: anchor.reason, hit: anchor.hit || '' }
+          }
+          const v137 = checkV137TextGuards(candidate, {
+            messages: Array.isArray(safeContact?.learning?.messages) ? safeContact.learning.messages : [],
+            facts: safeContact?.learning?.facts || [],
+            topicLog: safeContact?.learning?.topicLog || [],
+            memory: contactMemory,
+            now: nowMs,
+          })
+          if (v137.blocked) return { blocked: true, reason: v137.reason, hit: v137.hit || '' }
+          if (pilotCtx) {
+            const tl = guardDraftTimeline({ draftText: candidate, messages: pilotCtx.allMessages, now: nowMs })
+            if (tl.discarded || !tl.ok) return { blocked: true, reason: 'timeline_guard_discarded', hit: (tl.removedQuestions || []).join('；') }
+          }
+          return { blocked: false, reason: '', hit: '' }
+        }
+        const guardFallback = publicComment
+          ? { text: '', poolKind: 'public_comment_silent', tier: 0, candidateRejections: [], exhausted: true }
+          : this.pickMediaGuardFallback(contact?.name || '', {
+            reason: guardBlock.reason,
+            incoming,
+            media,
+            hasVideoUnderstanding,
+            recentReplies: recentMediaReplies,
+            nowMs,
+            plain: Boolean(contactWithTone._disableJoke || moodLowApplied),
+            validateCandidate: validateGuardFallbackCandidate,
+          })
+        if (!guardFallback.text) {
+          this.storage.addLog?.({
+            type: 'media_guard_regen_exhausted',
+            message: `${contact?.name || '联系人'} 护栏再生 1 次仍被拦截（${guardBlock.reason}），兜底池无合格句已静默跳过`,
+            detail: {
+              name: contact?.name || '',
+              channel: publicComment ? 'public_comment' : 'reply',
+              firstRejectedText: firstGuardRejection?.text || '',
+              firstReason: firstGuardRejection?.reason || '',
+              firstHit: firstGuardRejection?.hit || '',
+              secondRejectedText: text,
+              secondReason: guardBlock.reason,
+              secondHit: guardBlock.hit || '',
+              fallbackPool: guardFallback.poolKind,
+              fallbackPoolExhausted: true,
+              candidateRejections: guardFallback.candidateRejections || [],
+              metadataOnly: Boolean(isMetadataOnlyMedia && guardBlock.reason.startsWith('metadata_only')),
+              model: provider.model,
+            },
+          })
+          return {
+            ok: true,
+            text: '',
+            text2: '',
+            labeledText: '',
+            skipped: true,
+            rejected: true,
+            rejectedReason: guardBlock.reason,
+            guardRegenerated: true,
+            guardFallbackUsed: false,
+            fallbackPoolExhausted: true,
+            metadataOnly: Boolean(isMetadataOnlyMedia && guardBlock.reason.startsWith('metadata_only')),
+            model: provider.model,
+            provider: provider.name,
+            aiLabel: aiLabel(provider),
+            showAiModelLabel,
+            elapsedMs: Date.now() - started,
+            tokens: usageTracker,
+          }
+        }
+        guardFallbackUsed = true
         this.storage.addLog?.({
-          type: 'media_guard_regen_exhausted',
-          message: `${contact?.name || '联系人'} 护栏再生 1 次仍被拦截（${guardBlock.reason}），已静默跳过`,
+          type: 'media_guard_fallback',
+          message: `${contact?.name || '联系人'} 护栏再生 1 次仍被拦截（${guardBlock.reason}），改用中性收据兜底句发出`,
           detail: {
             name: contact?.name || '',
+            channel: 'reply',
             firstRejectedText: firstGuardRejection?.text || '',
             firstReason: firstGuardRejection?.reason || '',
             firstHit: firstGuardRejection?.hit || '',
             secondRejectedText: text,
             secondReason: guardBlock.reason,
             secondHit: guardBlock.hit || '',
+            fallbackText: guardFallback.text,
+            fallbackPool: guardFallback.poolKind,
+            fallbackTier: guardFallback.tier,
+            candidateRejections: guardFallback.candidateRejections || [],
+            metadataOnly: Boolean(isMetadataOnlyMedia && guardBlock.reason.startsWith('metadata_only')),
             model: provider.model,
           },
         })
-        return {
-          ok: true,
-          text: '',
-          text2: '',
-          labeledText: '',
-          skipped: true,
-          rejected: true,
-          rejectedReason: guardBlock.reason,
-          guardRegenerated: true,
-          metadataOnly: Boolean(isMetadataOnlyMedia && guardBlock.reason.startsWith('metadata_only')),
-          model: provider.model,
-          provider: provider.name,
-          aiLabel: aiLabel(provider),
-          showAiModelLabel,
-          elapsedMs: Date.now() - started,
-          tokens: usageTracker,
-        }
+        text = guardFallback.text
+        text2 = ''
+        break
       }
 
       // 终极安全栅栏：绝不允许发出无中文、英文系统词泄露、思考标签残留或乱码的回复
@@ -8121,6 +8339,11 @@ module.exports = {
   char2GramJaccard,
   checkMediaReplyGuardrails,
   pickHonestNoSignalFallback,
+  MEDIA_GUARD_FALLBACKS,
+  TIMELINE_GUARD_FALLBACKS,
+  MEDIA_GUARD_PLAIN_FALLBACKS,
+  mediaGuardFallbackPoolForReason,
+  pickMediaGuardFallbackText,
   gradeCommentSignals,
   extractPremiseCoreTokens,
 }

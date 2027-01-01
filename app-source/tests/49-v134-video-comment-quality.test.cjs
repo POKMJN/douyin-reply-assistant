@@ -431,7 +431,7 @@ test('6. E1 护栏与 E3：我也刷到了 / 标题复述（QQ登录/地铁跑�
   assert.equal(isMetadataOnlyMediaSummary({ title: '冰岛在抖音记录美好生活20261211', comments: ['666', '😂'] }), true)
 })
 
-test('7. E2 合并预算再生一次：timeline_guard 与 E1 触发再生一次成功，再生仍拦则静默跳过且调用 <= 2', async () => {
+test('7. E2 合并预算再生一次：timeline_guard 与 E1 触发再生一次成功，再生仍拦则回退兜底发出且调用 <= 2', async () => {
   providerCooldowns.clear()
   const dir = makeTempDir()
   try {
@@ -479,7 +479,8 @@ test('7. E2 合并预算再生一次：timeline_guard 与 E1 触发再生一次�
     assert.ok(callsA <= 2)
     assert.ok(JSON.stringify(promptsA[1]).includes('护栏纠偏再生'))
 
-    // 场景 B：两次均命中 E1 拦截 -> 静默跳过并落 media_guard_regen_exhausted，且不重跑视觉分析（总生成调用 <= 2）
+    // 场景 B（v2.3.5）：两次均命中 E1 拦截 -> 不再静默跳过，回退安全兜底句发出并落
+    // media_guard_fallback（含 fallbackText），且不重跑视觉分析（总生成调用 <= 2）
     let genCallsB = 0
     let analysisCallsB = 0
     const aiB = new AiService(storage, {
@@ -501,15 +502,19 @@ test('7. E2 合并预算再生一次：timeline_guard 与 E1 触发再生一次�
       videoFrames: { frames: [SAMPLE_FRAME], mediaKind: 'video', videoPageTitle: '橘猫钻纸箱' },
       now: nowDec05,
     })
-    assert.equal(resB.skipped, true)
-    assert.equal(resB.rejected, true)
+    assert.equal(resB.ok, true)
+    assert.notEqual(resB.skipped, true, '护栏耗尽不得静默丢弃 owed 回复')
+    assert.ok(resB.text, '兜底句必须发出')
     assert.equal(resB.guardRegenerated, true)
+    assert.equal(resB.guardFallbackUsed, true)
     assert.equal(analysisCallsB, 1, '再生不得重跑视觉分析')
     assert.equal(genCallsB, 2, '生成调用最多 2 次')
-    const exhaustedLog = (storage.get().logs || []).find((l) => l.type === 'media_guard_regen_exhausted')
+    assert.equal((storage.get().logs || []).some((l) => l.type === 'media_guard_regen_exhausted'), false, '兜底发出时不得落 exhausted')
+    const exhaustedLog = (storage.get().logs || []).find((l) => l.type === 'media_guard_fallback')
     assert.ok(exhaustedLog)
     assert.equal(exhaustedLog.detail.firstRejectedText, '我也刷到了这只猫')
     assert.equal(exhaustedLog.detail.secondRejectedText, '看愣了这反应好快')
+    assert.equal(exhaustedLog.detail.fallbackText, resB.text)
   } finally {
     providerCooldowns.clear()
     fs.rmSync(dir, { recursive: true, force: true })
