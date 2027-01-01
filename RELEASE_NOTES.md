@@ -1,4 +1,19 @@
-﻿## 抖音回复助手 v2.1.1（可靠性加固：损坏回滚、安全退出、防删号竞态、托盘缓存、打包器防误删）
+﻿## 抖音回复助手 v2.1.2（打包瘦身、CSP 收紧、密钥加密防静默丢失）
+
+### 本版改进
+- **生产 `app.asar` 瘦身**：打包仅包含运行所需 `package.json`、`pricing.json`、`electron/`、`dist/`，剔除 `tests/`、`tools/`、`src/`、`setup.iss` 等非运行文件，体积由约 3.14 MB 降至约 1.6 MB。
+- **CSP 收紧（移除 `script-src` `'unsafe-inline'`）**：将 `dist/index.html` 中主题初始化内联脚本抽离为外部 `dist/theme-init.js`，同步更新 `dist/index.html` 与 `electron/main.cjs` CSP 策略为 `script-src 'self'`。
+- **API 密钥加密防静默丢失**（纠正说明：既有 `ai-service.cjs` 已使用 Electron `safeStorage` 加密存为 `keyCipher`）：
+  - `electron/ai-service.cjs`：当传入新 `apiKey` 且 `safeStorage.isEncryptionAvailable()` 为 `false` 时，改为抛出明确错误，不再静默落盘空密钥。
+  - `electron/providers-store.cjs`：`save()` 剥离意外传入的明文 `apiKey` 字段，确保明文密钥不会写入 `providers.json`。
+
+### 验收数据
+- 新增 `tests/56-v212-security-and-slim.test.cjs` 覆盖 CSP、外置脚本、`apiKey` 防明文落盘与不可加密报错。
+- 桌面端全量单元测试 `tests/01..25 + 39..56` 全量通过。
+
+---
+
+## 抖音回复助手 v2.1.1（可靠性加固：损坏回滚、安全退出、防删号竞态、托盘缓存、打包器防误删）
 
 ### 本版修复与加固
 - **`state.json` 损坏自动回滚**（`electron/storage.cjs`）：`backupPreviousState()` 仅在主文件 JSON 合法时轮转备份，避免损坏文件覆盖健康 `state.prev.json`；`read()` 解析失败时按 `state.prev.json → state.prev2.json → defaults` 顺序自动恢复，并写入 `storage_recovered` 告警日志。

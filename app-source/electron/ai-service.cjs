@@ -3735,9 +3735,13 @@ class AiService {
       ? requested
       : own.findIndex((item) => item.name === publicConfig.name)
     const previous = index >= 0 ? own[index] : null
-    const keyCipher = apiKey
-      ? (safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(apiKey).toString('base64') : '')
-      : (previous?.keyCipher || '')
+    let keyCipher = previous?.keyCipher || ''
+    if (apiKey) {
+      if (!safeStorage.isEncryptionAvailable()) {
+        throw new Error('系统安全存储不可用，无法安全保存 API 密钥')
+      }
+      keyCipher = safeStorage.encryptString(apiKey).toString('base64')
+    }
     const provider = { ...publicConfig, keyCipher }
     index >= 0 ? own.splice(index, 1, provider) : own.push(provider)
     this.storage.update({ providers: own })

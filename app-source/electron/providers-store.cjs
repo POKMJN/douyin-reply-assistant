@@ -25,7 +25,11 @@ class SharedProvidersStore {
   }
 
   save(providers) {
-    this.providers = Array.isArray(providers) ? providers.filter((item) => item && item.name) : []
+    this.providers = Array.isArray(providers)
+      ? providers
+        .filter((item) => item && item.name)
+        .map(({ apiKey: _plaintextApiKey, ...safeItem }) => safeItem)
+      : []
     const tempPath = `${this.filePath}.tmp`
     try {
       fs.writeFileSync(tempPath, JSON.stringify({ providers: this.providers }), 'utf8')
