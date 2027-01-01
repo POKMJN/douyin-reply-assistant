@@ -7429,10 +7429,33 @@ ${snippetsText}${pilotSparkCtx ? `\n\n${pilotSparkCtx.timelineBlock}` : ''}${rec
         thinkTagStripped,
         retiredAnchorsFilteredCount: retiredFilteredAnchors.length,
         attempts: attemptsUsed,
-        model: winner.model,
-        provider: winner.name,
+        model: winner?.model || '',
+        provider: winner?.name || '',
         usage,
       }
+    }
+
+    // v1.3.8：续火花守卫拦截统一口径——拦截只再生（总生成 <= MAX_OPENER_ATTEMPTS 次），
+    // 封顶强制回退轮换兜底问候发出，绝不 return null 让引擎下一 tick 整轮重烧无限重试。
+    // 每次拦截记 spark_guard_fallback（action=regen/fallback_greeting），回退另有
+    // makeFallbackResult 的 spark_task_draft_opener_fallback 日志。
+    const logSparkGuardIntercept = ({ reason, rejectedText, attempt, model, action }) => {
+      lastOpenerViolations = [reason]
+      if (!firstGuardRejection) firstGuardRejection = { text: rejectedText || '', reason, hit: '' }
+      this.storage.addLog?.({
+        type: 'spark_guard_fallback',
+        message: `${contact?.name || '联系人'} 续火花守卫拦截（${reason}，第 ${attempt}/${MAX_OPENER_ATTEMPTS} 次），${(action || (attempt < MAX_OPENER_ATTEMPTS ? 'regen' : 'fallback_greeting')) === 'regen' ? '再生' : '回退轮换兜底问候'}`,
+        detail: {
+          name: contact?.name || '',
+          channel: 'spark',
+          reason,
+          rejectedText: String(rejectedText || '').slice(0, 160),
+          attempt,
+          maxAttempts: MAX_OPENER_ATTEMPTS,
+          action: action || (attempt < MAX_OPENER_ATTEMPTS ? 'regen' : 'fallback_greeting'),
+          model: model || '',
+        },
+      })
     }
 
     for (let attempt = 1; attempt <= MAX_OPENER_ATTEMPTS; attempt += 1) {
@@ -7531,7 +7554,13 @@ ${snippetsText}${pilotSparkCtx ? `\n\n${pilotSparkCtx.timelineBlock}` : ''}${rec
         }
       }
 
-      if (!winner || !out) return null
+      if (!winner || !out) {
+        // v1.3.8：provider 全失败也回退轮换兜底问候（问候不需要模型），
+        // 否则引擎每 tick 重试整轮 provider 调用（如 429 期间）无限烧调用。
+        logSparkGuardIntercept({ reason: 'provider_unavailable', rejectedText: '', attempt, model: '', action: 'fallback_greeting' })
+        guardFallbackUsed = true
+        return makeFallbackResult(null, null, attempt, 'provider_unavailable', '', ['provider_unavailable'])
+      }
 
       const usage = extractUsage(out)
       this.costGate?.recordUsage?.({ model: winner.model, module: 'spark_task', usage, now: nowMs })
@@ -7562,8 +7591,16 @@ ${snippetsText}${pilotSparkCtx ? `\n\n${pilotSparkCtx.timelineBlock}` : ''}${rec
         return makeFallbackResult(winner, usage, attempt, 'think_tag_leak_blocked', candidateText, ['think_tag_leak'])
       }
 
-      if (detectFormatLeak(candidateText).leaked || isReasoningLeak(candidateText) || hasEthicsIssue(candidateText)) {
-        return null
+      const sparkFormatLeak = detectFormatLeak(candidateText)
+      const sparkReasoningLeak = !sparkFormatLeak.leaked && isReasoningLeak(candidateText)
+      if (sparkFormatLeak.leaked || sparkReasoningLeak || hasEthicsIssue(candidateText)) {
+        const reason = sparkFormatLeak.leaked
+          ? `format_leak${sparkFormatLeak.reason ? `:${sparkFormatLeak.reason}` : ''}`
+          : (sparkReasoningLeak ? 'reasoning_leak' : 'ethics_issue')
+        logSparkGuardIntercept({ reason, rejectedText: candidateText, attempt, model: winner.model })
+        if (attempt < MAX_OPENER_ATTEMPTS) continue
+        guardFallbackUsed = true
+        return makeFallbackResult(winner, usage, attempt, reason, candidateText, [reason])
       }
       // v1.3.7：时段矛盾 + 时间错位守卫（共用再生预算 <=1 次，仍命中走轮换兜底）
       const v137SparkRes = checkV137TextGuards(candidateText, {
@@ -7608,7 +7645,12 @@ ${snippetsText}${pilotSparkCtx ? `\n\n${pilotSparkCtx.timelineBlock}` : ''}${rec
             message: `${contact?.name || '联系人'} 的续火花文案未通过时间线校验被拦截丢弃`,
             detail: { name: contact?.name || '', channel: 'spark', rejectedText: candidateText, actions: tlRes.actions, model: winner.model },
           })
-          return null
+          // v1.3.8：原 return null 使引擎每 tick 整轮重烧（2027-01-01 连拦 36 次）；
+          // 改再生封顶后回退轮换兜底问候，timeline_guard_rejected 日志保留，另记回退。
+          logSparkGuardIntercept({ reason: 'timeline_guard_discarded', rejectedText: candidateText, attempt, model: winner.model })
+          if (attempt < MAX_OPENER_ATTEMPTS) continue
+          guardFallbackUsed = true
+          return makeFallbackResult(winner, usage, attempt, 'timeline_guard_discarded', candidateText, ['timeline_guard_discarded'])
         }
         if (tlRes.modified) {
           this.storage.addLog?.({
@@ -7671,7 +7713,11 @@ ${snippetsText}${pilotSparkCtx ? `\n\n${pilotSparkCtx.timelineBlock}` : ''}${rec
       }
       const zhCount = (candidateText.match(/[\u4e00-\u9fa5]/g) || []).length
       if (zhCount < 2 || [...candidateText].length > 80) {
-        return null
+        const reason = zhCount < 2 ? 'too_few_chinese' : 'too_long'
+        logSparkGuardIntercept({ reason, rejectedText: candidateText, attempt, model: winner.model })
+        if (attempt < MAX_OPENER_ATTEMPTS) continue
+        guardFallbackUsed = true
+        return makeFallbackResult(winner, usage, attempt, reason, candidateText, [reason])
       }
 
       // 1. 开场策略校验（红线 validateOpener）
@@ -7734,7 +7780,10 @@ ${snippetsText}${pilotSparkCtx ? `\n\n${pilotSparkCtx.timelineBlock}` : ''}${rec
         if (isEmptyMaterialPool) {
           return makeFallbackResult(winner, usage, attempt, `empty_material_pool:${reason}`, candidateText, [reason])
         }
-        return null
+        logSparkGuardIntercept({ reason, rejectedText: candidateText, attempt, model: winner.model })
+        if (attempt < MAX_OPENER_ATTEMPTS) continue
+        guardFallbackUsed = true
+        return makeFallbackResult(winner, usage, attempt, reason, candidateText, [reason])
       }
 
       // 3. 语气收紧 + 7天锚点不复用 + 近3条防近重复
@@ -7866,7 +7915,10 @@ ${snippetsText}${pilotSparkCtx ? `\n\n${pilotSparkCtx.timelineBlock}` : ''}${rec
         ...(pilotSparkCtx ? { hasEmoji: pilotHasEmoji, topicWarmth: pilotSparkCtx.warmthResult } : {}),
       }
     }
-    return null
+    // v1.3.8 防漏网：循环耗尽也回退轮换兜底问候，绝不 return null 无限重试
+    logSparkGuardIntercept({ reason: 'attempts_exhausted', rejectedText: '', attempt: MAX_OPENER_ATTEMPTS, model: '', action: 'fallback_greeting' })
+    guardFallbackUsed = true
+    return makeFallbackResult(null, null, MAX_OPENER_ATTEMPTS, 'attempts_exhausted', '', lastOpenerViolations)
   }
 }
 

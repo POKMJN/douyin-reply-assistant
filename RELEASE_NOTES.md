@@ -1,4 +1,32 @@
-﻿## 抖音回复助手 v1.3.7（智谱备用期乱回修复：记忆真跳过、兜底轮换时段感知、续火花去重、锚点新鲜度、时间错位守卫）
+﻿## 抖音回复助手 v1.3.8（续火花守卫封顶回退：拦截不再无限重试，封顶回退轮换兜底问候）
+
+> 本版已于 2027-01-01 部署到桌面版生产（app.asar SHA256：9C9AE761…EB71），接替 v1.3.7（34911140…CC9E）。起因是当天 08:00 续火花轮次中，测试联系人A的文案被时间线守卫连续拦截（GLM 反复生成「今天入职，感觉怎么样呀？」类旧事当新事文案），引擎每分钟整轮重烧模型调用、迟迟发不出去，直到 08:48 才发出一条。
+
+### 根因（证据链，非猜测）
+- 续火花生成路径多处守卫拦截后直接 `return null`：时间线守卫丢弃（timeline_guard_discarded）、格式/推理泄漏、伦理拦截、中文太少/过长、开场策略校验未过（ungrounded 等）、provider 全失败（429/403）均为此口径。
+- 引擎收到 null 后不写 lastSentDate，任务全天 due，下一 tick（约每分钟）整轮重跑：每轮都要先打已 403 的中转（hydrogen/flash 各等约 15 秒失败）、再打智谱 GLM（429 限流时同样失败），调用与等待无限累积。当天日志保留区内 timeline_guard_rejected 累计 39 条。
+- v1.3.7 已有轮换兜底问候与封顶再生预算，但上述拦截分支绕过了回退路径，兜底问候根本没机会发出。
+
+### 修复
+- **拦截统一口径**：timeline/format/reasoning/ethics/长度/开场校验等守卫拦截只再生，总生成封顶 ≤3 次（MAX_OPENER_ATTEMPTS）；封顶后强制回退 v1.3.7 的轮换兜底问候发出，引擎正常写 lastSentDate 与同人同日去重台账，下一 tick 不再调模型。
+- **provider 全失败也回退**：所有 provider 失败（429 限流、403 等）时同样回退轮换兜底问候——问候不需要模型，不再在限流期间每 tick 重烧整轮 provider 调用。
+- **可审计日志**：每次拦截记 `spark_guard_fallback`（reason、attempt/maxAttempts、action=regen/fallback_greeting、被拦原文截断、model）；回退另有既有 `spark_task_draft_opener_fallback` 日志；timeline_guard_rejected 日志保留不变。
+- 循环耗尽防漏网：任何路径都不再 `return null` 让引擎无限重试。
+
+### 验收数据
+- 全套件 324 项：生产机构建树（含 vendor/dist）321 过／3 失败，两失败为既有基线（tests/04:256 双消息、tests/14:74 带图空回复降级），第三失败为 tests/16:211 自 2027-01-01 起的日期炸弹既有失败（与本版无关），零新增失败；新增 tests/53 共 3 条全过。构建与测试全离线，花费 $0。
+- 回归验证 verify-v138 9/9（生产机 exit 0）：「今天入职」连拦封顶 ≤3 次调用、回退轮换兜底只发一条、lastSentDate 落盘、下一 tick 零模型调用；provider 全失败（429）回退兜底不 return null。
+- 部署：停机整目录备份后换包，回滚点齐全（app.asar.bak-spark-guard-20270101＝v1.3.7、整目录备份 deploy-backup-spark-guard-20270101 含部署前状态）；asar 206 条目、unpacked 三组件（ffmpeg/sherpa-onnx/asr-models）与生产一致；app_boot 09:00:32 确认 v1.3.8、9 进程，providers.json 与 accounts.json 部署前后哈希一致，队列无积压。
+- 当日续火花在部署前已于 08:48:45 发出（v1.3.7 下连拦约 48 分钟后发出「今天入职顺顺当当的吧」），部署后未重复发送、timeline_guard_rejected 不再增长；本版封顶回退的真实流量证据待次日 08:00 轮次复查。
+- Windows 安装包：`DouyinReplyAssistant-Setup-v1.3.8.exe`（193,205,965 字节；SHA256 `507E223D6A4496E878974FC4E23236A996F28660FB76E3B36FACAA5C94AE25BE`）。Inno Setup 6 中文向导、当前用户安装（默认 `%LOCALAPPDATA%\Programs\抖音回复助手`，无需管理员权限），payload 含 Electron 运行时、v1.3.8 `app.asar` 与完整 `app.asar.unpacked/vendor`。隔离目录静默安装/卸载验证通过、安装后 asar 哈希与生产一致、卸载后目录清除、生产安装未被改动。安装包未做代码签名，Windows SmartScreen 可能提示未知发布者。应用数据保存在 `%APPDATA%\douyin-reply-assistant`，卸载不会删除该数据目录。
+- 已知待办：守卫封顶回退只保证「发得出去且只发一条」，GLM 文案本身把旧事当新事的质量问题靠守卫拦截+兜底，非根治；中转 token 恢复后切回 hydrogen 为正解（仍待查 V-API 控制台）。当日已发出的「今天入职顺顺当当的吧」为部署前 v1.3.7 漏过守卫的存量问题，本版不追溯。
+
+### 说明
+- 仓库含应用源码（`app-source/`，含 Inno Setup 脚本 `setup.iss` 与构建脚本 `tools/build-installer.ps1`）；Electron 运行时、vendor、图标等二进制资产不进源码仓库，但已完整打入本版 Release 的 Windows 安装包。模型配置（含密钥）只保存在本机，从不入库；账号与聊天数据不入库。
+- 3 个 mp4 测试夹具为二进制文件，本推送通道只传文本，未入库——仓库检出后 tests/26 需补这 3 个夹具才能跑（与此前各版相同）。
+
+
+## 抖音回复助手 v1.3.7（智谱备用期乱回修复：记忆真跳过、兜底轮换时段感知、续火花去重、锚点新鲜度、时间错位守卫）
 
 > 本版已于 2026-12-31 部署到桌面版生产（app.asar SHA256：34911140…CC9E），接替 v1.3.6（FF67F16D…9605）。起因是用户当天反馈备用模型（智谱 GLM，V-API 中转 token 403 期间临时兜底）回复乱回、记忆混乱。审计智谱期（12-27 15:48→12-31 上午）67 条发送：重复同文案 34 条（兜底句「早呀，今天顺顺当当的，忙归忙别太累着」占 29 条）、套话约 10、编造/记忆混乱约 10、答非所问 3、基本合格约 12（几乎全是媒体具体回复）。
 
@@ -511,6 +539,7 @@
 - **首次使用推荐安装包**：下载 **DouyinReplyAssistant-Setup-v2.0.0.exe**，双击一键安装并自动创建桌面快捷方式；
 - **免安装绿色运行**：下载 **DouyinReplyAssistant-Portable-v2.0.0.zip** 便携版，解压即可运行；
 - **老用户免重装极速热更新**：直接下载 **app.asar** 替换安装目录下的 `resources/app.asar`，重启软件即可立即生效。
+
 
 
 

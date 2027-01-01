@@ -90,7 +90,10 @@ test('2. G 回归用例：2026-12-04 21:16 她说「明天去，今天去体检�
       now: nowDec05,
     })
 
-    assert.equal(sparkDraft, null, '拦截丢弃后 draftSparkTaskMessage 必须返回 null 走既有失败路径')
+    // v1.3.8：拦截再生封顶后回退轮换兜底问候，不再 return null 无限重试
+    assert.equal(sparkDraft.ok, true)
+    assert.equal(sparkDraft.fallback, true)
+    assert.ok(sparkDraft.text && !sparkDraft.text.includes('体检'), `兜底问候不得带被拦话题：${sparkDraft.text}`)
     assert.ok(sparkPrompts[0].includes('昨天 = 2026-12-04'), '火花 prompt 须注入显式时间线换算表')
     const rejLog = (storage.get().logs || []).find((l) => l.type === 'timeline_guard_rejected')
     assert.ok(rejLog, '时间线拦截动作必须写入日志')

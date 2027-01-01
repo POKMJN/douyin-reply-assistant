@@ -144,7 +144,7 @@ test('2. 第 2 次生成合格时只调用 2 次并返回合格文案（不触�
   }
 })
 
-test('3. provider 全部失败时仍返回 null，不得被普通问候回退掩盖', async () => {
+test('3. provider 全部失败时回退轮换兜底问候（v1.3.8：问候不需要模型，不再每 tick 重烧）', async () => {
   providerCooldowns.clear()
   const dir = makeTempDir()
   try {
@@ -162,10 +162,13 @@ test('3. provider 全部失败时仍返回 null，不得被普通问候回退掩
     })
 
     const res = await ai.draftSparkTaskMessage({ contact: makeGeorgeLikeContact(), now: nowMs })
-    assert.equal(res, null, 'provider 失败必须继续返回 null')
-    assert.equal(calls, 2, '只应按主/备各尝试 1 次，不得进入 opener 重试或回退')
+    assert.equal(res.ok, true)
+    assert.equal(res.fallback, true)
+    assert.ok(res.text, 'provider 全失败也应发出轮换兜底问候')
+    assert.equal(calls, 2, '只应按主/备各尝试 1 次，不得进入 opener 重试')
     const fbLogs = (storage.get().logs || []).filter((l) => l.type === 'spark_task_draft_opener_fallback')
-    assert.equal(fbLogs.length, 0)
+    assert.equal(fbLogs.length, 1)
+    assert.equal(fbLogs[0].detail.reason, 'provider_unavailable')
   } finally {
     providerCooldowns.clear()
     fs.rmSync(dir, { recursive: true, force: true })

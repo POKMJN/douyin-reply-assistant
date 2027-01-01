@@ -374,10 +374,13 @@ test('6. AiService.draftSparkTaskMessage：仅取带出处材料、replyPrimary 
     failPrimaryEmpty = false
     providerCooldowns.clear()
 
-    // 6c. 编造未出现实体（如杭州）被防编造拦截返回 null
+    // 6c. 编造未出现实体（如杭州）被防编造拦截；v1.3.8 起再生封顶后回退轮换兜底问候，
+    // 不再 return null 让引擎每 tick 整轮重烧
     replyText = '你新买的露营天幕带去杭州草坪试了吗？'
     const resFab = await ai.draftSparkTaskMessage({ contact, now: new Date('2026-12-02T10:00:00').getTime() })
-    assert.equal(resFab, null)
+    assert.equal(resFab.ok, true)
+    assert.equal(resFab.fallback, true)
+    assert.ok(resFab.text && !resFab.text.includes('杭州'), `兜底问候不得带编造实体：${resFab.text}`)
 
     // 6d. handoff / 熔断联系人返回 null
     const resHandoff = await ai.draftSparkTaskMessage({
