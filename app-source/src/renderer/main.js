@@ -18,7 +18,7 @@ function render() {
       ${railHtml()}
       <div class="main">
         ${topbarHtml()}
-        <div class="view">${views[S.section] ? views[S.section]() : overviewView()}</div>
+        <div class="view${S.section === 'chat' ? ' is-chat' : ''}">${views[S.section] ? views[S.section]() : overviewView()}</div>
       </div>
     </div>`
   restoreScrolls()
@@ -72,7 +72,7 @@ function refreshDynamic() {
     patchContainer('contact-list-scroll', contactListItems())
     const contact = (S.data.contacts || []).find((c) => c.name === S.selected)
     patchSlot('chat-header-status', chatHeaderStatusHtml(contact))
-    patchSlot('chat-stream-box', chatStreamHtml(contact))
+    patchChatStreamIncremental(contact)
     patchSlot('chat-composer-status', chatComposerStatusHtml(contact))
     patchContainer('memory-drawer-body', memoryDrawerBodyHtml(contact))
     const mem = getContactMemorySync(contact)
@@ -115,7 +115,9 @@ async function loadAll() {
     S.status = status
     if (!S.selected && state.contacts?.length) S.selected = state.contacts[0].name
     await preloadAllMemories()
+    S.chatPinnedToBottom = true
     render()
+    if (S.section === 'chat') scrollChatStreamToBottom()
   } catch (error) {
     document.getElementById('app').innerHTML = `<div class="empty">初始化失败：${esc(error.message)}</div>`
   }
@@ -231,8 +233,10 @@ const ACTIONS = {
     const nextSection = section === 'models' ? 'settings' : section
     if (nextSection !== S.section) S.expandedLogGroups = {}
     S.section = nextSection
+    if (nextSection === 'chat') S.chatPinnedToBottom = true
     if (tab && S.section === 'drafts') S.draftsTab = tab
     render()
+    if (nextSection === 'chat') scrollChatStreamToBottom()
     if (scrollBudget) {
       document.getElementById('ov-budget-card')?.scrollIntoView({ block: 'nearest' })
     }
@@ -240,12 +244,14 @@ const ACTIONS = {
   async 'jump-contact'({ name }) {
     S.section = 'chat'
     S.selected = name
+    S.chatPinnedToBottom = true
     const bp = getResponsiveBreakpoint()
     if (bp.drawerMode === 'overlay') S.overlayDrawerOpen = true
     else S.drawerOpen = true
     S.ttlStamp = Date.now()
     await loadContactMemory(name)
     render()
+    scrollChatStreamToBottom()
   },
   async 'jump-first-tripped'() {
     const tripped = getTrippedContacts(S.data)
@@ -253,17 +259,17 @@ const ACTIONS = {
   },
   async 'select-contact'({ name }) {
     S.selected = name
+    S.chatPinnedToBottom = true
     S.ttlStamp = Date.now()
     await loadContactMemory(name)
     render()
-    const stream = document.getElementById('chat-stream')
-    if (stream) stream.scrollTop = stream.scrollHeight
+    scrollChatStreamToBottom()
   },
   'chat-filter'({ filter }) {
     S.chatFilter = filter === 'contact' || filter === 'me' ? filter : 'all'
+    S.chatPinnedToBottom = true
     render()
-    const stream = document.getElementById('chat-stream')
-    if (stream) stream.scrollTop = stream.scrollHeight
+    scrollChatStreamToBottom()
   },
   async 'cycle-theme'() {
     const order = ['auto', 'light', 'dark']
@@ -632,7 +638,9 @@ const ACTIONS = {
     S.memoryByName = {}
     S.selected = S.data?.contacts?.[0]?.name || ''
     await preloadAllMemories()
+    S.chatPinnedToBottom = true
     render()
+    if (S.section === 'chat') scrollChatStreamToBottom()
   },
   async 'account-rename'({ id, name }) {
     const next = await askText('新的账号名称', name)
@@ -780,6 +788,10 @@ async function run(btn, fn) {
 }
 
 document.addEventListener('click', (event) => {
+  const openMenu = document.querySelector('details.more-menu[open]')
+  if (openMenu && (!openMenu.contains(event.target) || event.target.closest('.more-menu-item'))) {
+    openMenu.open = false
+  }
   const target = event.target.closest('[data-act]')
   if (!target || target.disabled) return
   const action = ACTIONS[target.dataset.act]
@@ -788,6 +800,13 @@ document.addEventListener('click', (event) => {
   try { args = target.dataset.args ? JSON.parse(target.dataset.args) : {} } catch { args = {} }
   Promise.resolve(action(args, target)).catch((error) => showNotice(error.message || String(error), 'err'))
 })
+
+document.addEventListener('scroll', (event) => {
+  const el = event.target
+  if (el && el.id === 'chat-stream') {
+    S.chatPinnedToBottom = (el.scrollHeight - el.scrollTop - el.clientHeight) <= 48
+  }
+}, true)
 
 document.addEventListener('change', async (event) => {
   const el = event.target

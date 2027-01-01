@@ -1149,6 +1149,9 @@ status: { connected: false },
 selected: '',
 contactSearch: '',
 chatFilter: 'all', // 'all' | 'contact' | 'me'
+lastChatStreamSig: '',
+lastChatStreamScope: '',
+chatPinnedToBottom: true,
 draftsTab: 'all', // 'all' | 'reply' | 'proactive'
 drawerOpen: true,
 overlayDrawerOpen: false,
@@ -1295,14 +1298,51 @@ UiHelpers.restoreFocusIntoDom(capturedFocus, (key) => document.querySelector(key
 capturedFocus = null
 }
 }
-const scrollMemory = { section: null, values: [] }
+function scrollChatStreamToBottom() {
+const el = document.getElementById('chat-stream')
+if (!el) return false
+el.scrollTop = el.scrollHeight
+S.chatPinnedToBottom = true
+return true
+}
+function patchChatStreamIncremental(contact) {
+const barEl = document.getElementById('chat-stream-bar')
+const streamEl = document.getElementById('chat-stream')
+if (!barEl || !streamEl || typeof chatStreamParts !== 'function') return false
+const parts = chatStreamParts(contact)
+const scopeChanged = S.lastChatStreamScope !== parts.scope
+if (!scopeChanged && S.lastChatStreamSig === parts.sig) return false
+const wasNearBottom = scopeChanged || S.chatPinnedToBottom || (streamEl.scrollHeight - streamEl.scrollTop - streamEl.clientHeight) <= 48
+const prevTop = streamEl.scrollTop
+const prevHeight = streamEl.scrollHeight
+barEl.innerHTML = parts.barHtml
+streamEl.innerHTML = parts.bodyHtml
+S.lastChatStreamScope = parts.scope
+S.lastChatStreamSig = parts.sig
+if (wasNearBottom) {
+streamEl.scrollTop = streamEl.scrollHeight
+S.chatPinnedToBottom = true
+} else {
+const delta = streamEl.scrollHeight - prevHeight
+streamEl.scrollTop = Math.max(0, prevTop + delta)
+}
+return true
+}
+const scrollMemory = { section: null, values: [], chatTop: 0, chatPinned: true }
 function captureScrolls() {
 if (scrollMemory.section === S.section) {
 scrollMemory.values = [...document.querySelectorAll('.view, .list-scroll, .chat-center, .memory-drawer-body')]
 .map((el) => ({ cls: el.className, top: el.scrollTop }))
+const stream = document.getElementById('chat-stream')
+if (stream) {
+scrollMemory.chatTop = stream.scrollTop
+scrollMemory.chatPinned = S.chatPinnedToBottom || (stream.scrollHeight - stream.scrollTop - stream.clientHeight) <= 48
+}
 } else {
 scrollMemory.section = S.section
 scrollMemory.values = []
+scrollMemory.chatTop = 0
+scrollMemory.chatPinned = true
 }
 }
 function restoreScrolls() {
@@ -1310,6 +1350,15 @@ for (const saved of scrollMemory.values) {
 const el = [...document.querySelectorAll('.view, .list-scroll, .chat-center, .memory-drawer-body')]
 .find((node) => node.className === saved.cls)
 if (el) el.scrollTop = saved.top
+}
+const stream = document.getElementById('chat-stream')
+if (stream && S.section === 'chat') {
+if (S.chatPinnedToBottom || scrollMemory.chatPinned) {
+stream.scrollTop = stream.scrollHeight
+S.chatPinnedToBottom = true
+} else {
+stream.scrollTop = scrollMemory.chatTop
+}
 }
 }
 function applyTheme() {
@@ -2015,7 +2064,8 @@ function chatHeaderStatusHtml(contact) {
 if (!contact) return '<span class="muted">未选择联系人</span>'
 const mem = getContactMemorySync(contact)
 const tier = TIER_LABELS[mem?.relationship_tier || 'stranger'] || '路人'
-const emo = EMOTION_LABELS[mem?.emotion?.state || 'neutral'] || '平静'
+const emoState = mem?.emotion?.state || 'neutral'
+const emo = EMOTION_LABELS[emoState] || '平静'
 const tripped = Boolean(mem?.emotionBreaker?.active || contact.profile?.handoff)
 const aiOff = (S.data.automation.aiDisabledContacts || []).includes(contact.name)
 const blacked = (S.data.automation.blacklist || []).includes(contact.name)
@@ -2030,19 +2080,27 @@ const isOverlay = bp.drawerMode === 'overlay'
 const drawerOpen = isOverlay ? S.overlayDrawerOpen : S.drawerOpen
 const drawerBtnText = isOverlay ? (drawerOpen ? '收起记忆' : '记忆') : (drawerOpen ? '隐藏记忆' : '记忆抽屉')
 return `
-    <div class="row" style="justify-content:space-between">
-      <div class="row" style="gap:6px">
-        <strong style="font-size:15px">${esc(contact.name)}</strong>
+    <div class="chat-header-row">
+      <div class="chat-header-left">
+        <strong class="chat-header-name" title="${esc(contact.name)}">${esc(contact.name)}</strong>
         <span class="pill">${esc(tier)}</span>
-        <span class="pill">${esc(emo)}</span>
         <span class="pill ${modeCap.toneClass}">${esc(modeCap.text)}</span>
+        ${emoState !== 'neutral' ? `<span class="pill">${esc(emo)}</span>` : ''}
         ${tripped ? '<span class="pill is-tripped">▲ 熔断中</span>' : ''}
+        ${aiOff ? '<span class="pill is-locked">AI已关</span>' : ''}
+        ${blacked ? '<span class="pill is-budget-halt">已拉黑</span>' : ''}
       </div>
-      <div class="row" style="gap:5px">
-        <button class="btn small ${aiOff ? '' : 'primary'}" data-act="toggle-contact-ai" data-args='${esc(JSON.stringify({ name: contact.name }))}'>${aiOff ? '允许AI' : '禁AI'}</button>
-        <button class="btn small ${blacked ? 'danger' : ''}" data-act="toggle-contact-black" data-args='${esc(JSON.stringify({ name: contact.name }))}'>${blacked ? '移出黑名单' : '拉黑'}</button>
-        <button class="btn small" data-act="toggle-profile-edit">${S.profileEditing ? '收起资料' : '资料设置'}</button>
+      <div class="chat-header-actions">
         <button class="btn small" data-act="toggle-drawer">${drawerBtnText}</button>
+        <details class="more-menu" id="chat-more-menu">
+          <summary class="btn small">更多 ▾</summary>
+          <div class="more-menu-pop">
+            <button class="more-menu-item" data-act="toggle-contact-ai" data-args='${esc(JSON.stringify({ name: contact.name }))}'>${aiOff ? '允许 AI 回复' : '禁止 AI 回复'}</button>
+            <button class="more-menu-item" data-act="toggle-profile-edit">${S.profileEditing ? '收起资料设置' : '资料设置'}</button>
+            <div class="more-menu-sep"></div>
+            <button class="more-menu-item${blacked ? '' : ' is-danger'}" data-act="toggle-contact-black" data-args='${esc(JSON.stringify({ name: contact.name }))}'>${blacked ? '移出黑名单' : '拉黑联系人'}</button>
+          </div>
+        </details>
       </div>
     </div>`
 }
@@ -2058,12 +2116,15 @@ const lastIn = [...msgs].reverse().find((m) => m && m.role !== 'me' && m.text)
 if (lastIn) return `对方最近：${String(lastIn.text).slice(0, 36)}`
 return ''
 }
-function chatStreamHtml(contact) {
-if (!contact) return ''
+function chatStreamParts(contact) {
+if (!contact) return { scope: '', sig: '', barHtml: '', bodyHtml: '' }
 const allMsgs = (contact.learning?.messages || []).slice(-60)
 const inCount = allMsgs.filter((m) => m && m.role !== 'me').length
 const outCount = allMsgs.length - inCount
 const filter = S.chatFilter === 'contact' || S.chatFilter === 'me' ? S.chatFilter : 'all'
+const scope = `${contact.name || ''}|${filter}`
+const last = allMsgs[allMsgs.length - 1]
+const sig = `${scope}|${allMsgs.length}|${inCount}|${outCount}|${last?.at || ''}|${String(last?.text || '').slice(0, 40)}`
 const msgs = filter === 'contact'
 ? allMsgs.filter((m) => m && m.role !== 'me')
 : (filter === 'me' ? allMsgs.filter((m) => m && m.role === 'me') : allMsgs)
@@ -2074,14 +2135,14 @@ contactOverride: contact?.profile?.modeOverride || '',
 contactTier: mem?.relationship_tier || '',
 globalDefault: S.data.settings?.defaultReplyMode || 'economy',
 }).mode === 'full' ? '全面' : '经济'
-const barHtml = `<div class="chat-stream-bar">
-    <span class="muted tnum" style="font-size:11.5px">共 ${allMsgs.length} 条（对方 ${inCount} / 我方 ${outCount}）</span>
+const barHtml = `<span class="muted tnum chat-stream-count">${allMsgs.length} 条 · 对方 ${inCount} / 我方 ${outCount}</span>
     <span class="spacer"></span>
-    <button class="btn small chat-filter-btn${filter === 'all' ? ' is-active' : ''}" data-act="chat-filter" data-args='${esc(JSON.stringify({ filter: 'all' }))}'>全部</button>
-    <button class="btn small chat-filter-btn${filter === 'contact' ? ' is-active' : ''}" data-act="chat-filter" data-args='${esc(JSON.stringify({ filter: 'contact' }))}'>仅对方</button>
-    <button class="btn small chat-filter-btn${filter === 'me' ? ' is-active' : ''}" data-act="chat-filter" data-args='${esc(JSON.stringify({ filter: 'me' }))}'>仅我方</button>
-    <button class="btn small" data-act="learn-contact" data-args='${esc(JSON.stringify({ name: contact.name }))}'>同步聊天记录</button>
-  </div>`
+    <div class="seg chat-filter-seg">
+      <button class="seg-btn${filter === 'all' ? ' active' : ''}" data-act="chat-filter" data-args='${esc(JSON.stringify({ filter: 'all' }))}'>全部</button>
+      <button class="seg-btn${filter === 'contact' ? ' active' : ''}" data-act="chat-filter" data-args='${esc(JSON.stringify({ filter: 'contact' }))}'>对方</button>
+      <button class="seg-btn${filter === 'me' ? ' active' : ''}" data-act="chat-filter" data-args='${esc(JSON.stringify({ filter: 'me' }))}'>我方</button>
+    </div>
+    <button class="btn small" title="同步聊天记录" data-act="learn-contact" data-args='${esc(JSON.stringify({ name: contact.name }))}'>同步聊天记录</button>`
 let bodyHtml = ''
 if (!allMsgs.length) {
 bodyHtml = '<div class="muted" style="text-align:center;padding:18px 12px">暂无已记录的历史消息，可点上方「同步聊天记录」拉取抖音对话</div>'
@@ -2105,13 +2166,20 @@ return `<div class="msg-bubble ${isMe ? 'out' : 'in'}">
       </div>`
 }).join('')
 }
-return `<div class="chat-stream-box" id="chat-stream-box">${barHtml}<div class="chat-stream" id="chat-stream">${bodyHtml}</div></div>`
+return { scope, sig, barHtml, bodyHtml }
+}
+function chatStreamHtml(contact) {
+if (!contact) return ''
+const parts = chatStreamParts(contact)
+S.lastChatStreamScope = parts.scope
+S.lastChatStreamSig = parts.sig
+return `<div class="chat-stream-box" id="chat-stream-box"><div class="chat-stream-bar" id="chat-stream-bar">${parts.barHtml}</div><div class="chat-stream" id="chat-stream">${parts.bodyHtml}</div></div>`
 }
 function contactProfilePanelHtml(contact) {
 if (!contact || !S.profileEditing) return ''
 const profile = contact.profile || {}
 return `
-    <div class="panel">
+    <div class="panel chat-profile-panel">
       <div class="row" style="justify-content:space-between;margin-bottom:8px">
         <strong style="font-size:13px">联系人资料 · ${esc(contact.name)}</strong>
         <div class="row" style="gap:5px">
@@ -2188,16 +2256,16 @@ return `<div class="chat-split">
     </div>
     <div class="chat-center">
       ${contact ? `
-        <div class="panel" id="chat-header-status" style="margin-bottom:0">${chatHeaderStatusHtml(contact)}</div>
+        <div class="panel chat-header" id="chat-header-status">${chatHeaderStatusHtml(contact)}</div>
         ${chatStreamHtml(contact)}
         ${contactProfilePanelHtml(contact)}
-        <div class="panel" style="margin-bottom:0">
+        <div class="panel chat-composer" id="chat-composer-panel">
           <div id="chat-composer-status">${chatComposerStatusHtml(contact)}</div>
           <div class="field"><textarea id="manual-text" placeholder="输入要发送的内容（切换或刷新不丢草稿）">${esc(manualVal)}</textarea></div>
-          <div class="row" style="margin-top:8px">
+          <div class="chat-composer-foot">
             <button class="btn primary" id="chat-send-btn" data-act="manual-send" ${sendDisabled ? 'disabled' : ''}>发送</button>
             <button class="btn" id="chat-ai-draft-btn" data-act="ai-draft" ${draftDisabled ? 'disabled' : ''}>AI 拟回复</button>
-            <span class="muted" id="manual-hint">${esc(formatLatestPreviewHint(contact))}</span>
+            <span class="muted chat-composer-hint" id="manual-hint">${esc(formatLatestPreviewHint(contact))}</span>
           </div>
         </div>` : '<div class="panel"><div class="empty">从左侧选择一个联系人</div></div>'}
     </div>
@@ -2986,7 +3054,7 @@ document.getElementById('app').innerHTML = `
       ${railHtml()}
       <div class="main">
         ${topbarHtml()}
-        <div class="view">${views[S.section] ? views[S.section]() : overviewView()}</div>
+        <div class="view${S.section === 'chat' ? ' is-chat' : ''}">${views[S.section] ? views[S.section]() : overviewView()}</div>
       </div>
     </div>`
 restoreScrolls()
@@ -3037,7 +3105,7 @@ if (searchEl) S.contactSearch = searchEl.value
 patchContainer('contact-list-scroll', contactListItems())
 const contact = (S.data.contacts || []).find((c) => c.name === S.selected)
 patchSlot('chat-header-status', chatHeaderStatusHtml(contact))
-patchSlot('chat-stream-box', chatStreamHtml(contact))
+patchChatStreamIncremental(contact)
 patchSlot('chat-composer-status', chatComposerStatusHtml(contact))
 patchContainer('memory-drawer-body', memoryDrawerBodyHtml(contact))
 const mem = getContactMemorySync(contact)
@@ -3079,7 +3147,9 @@ const status = await api.douyin.getStatus().catch(() => ({ connected: false }))
 S.status = status
 if (!S.selected && state.contacts?.length) S.selected = state.contacts[0].name
 await preloadAllMemories()
+S.chatPinnedToBottom = true
 render()
+if (S.section === 'chat') scrollChatStreamToBottom()
 } catch (error) {
 document.getElementById('app').innerHTML = `<div class="empty">初始化失败：${esc(error.message)}</div>`
 }
@@ -3188,8 +3258,10 @@ nav({ section, tab, scrollBudget }) {
 const nextSection = section === 'models' ? 'settings' : section
 if (nextSection !== S.section) S.expandedLogGroups = {}
 S.section = nextSection
+if (nextSection === 'chat') S.chatPinnedToBottom = true
 if (tab && S.section === 'drafts') S.draftsTab = tab
 render()
+if (nextSection === 'chat') scrollChatStreamToBottom()
 if (scrollBudget) {
 document.getElementById('ov-budget-card')?.scrollIntoView({ block: 'nearest' })
 }
@@ -3197,12 +3269,14 @@ document.getElementById('ov-budget-card')?.scrollIntoView({ block: 'nearest' })
 async 'jump-contact'({ name }) {
 S.section = 'chat'
 S.selected = name
+S.chatPinnedToBottom = true
 const bp = getResponsiveBreakpoint()
 if (bp.drawerMode === 'overlay') S.overlayDrawerOpen = true
 else S.drawerOpen = true
 S.ttlStamp = Date.now()
 await loadContactMemory(name)
 render()
+scrollChatStreamToBottom()
 },
 async 'jump-first-tripped'() {
 const tripped = getTrippedContacts(S.data)
@@ -3210,17 +3284,17 @@ if (tripped.length) await ACTIONS['jump-contact']({ name: tripped[0].name })
 },
 async 'select-contact'({ name }) {
 S.selected = name
+S.chatPinnedToBottom = true
 S.ttlStamp = Date.now()
 await loadContactMemory(name)
 render()
-const stream = document.getElementById('chat-stream')
-if (stream) stream.scrollTop = stream.scrollHeight
+scrollChatStreamToBottom()
 },
 'chat-filter'({ filter }) {
 S.chatFilter = filter === 'contact' || filter === 'me' ? filter : 'all'
+S.chatPinnedToBottom = true
 render()
-const stream = document.getElementById('chat-stream')
-if (stream) stream.scrollTop = stream.scrollHeight
+scrollChatStreamToBottom()
 },
 async 'cycle-theme'() {
 const order = ['auto', 'light', 'dark']
@@ -3589,7 +3663,9 @@ S.data = result.state
 S.memoryByName = {}
 S.selected = S.data?.contacts?.[0]?.name || ''
 await preloadAllMemories()
+S.chatPinnedToBottom = true
 render()
+if (S.section === 'chat') scrollChatStreamToBottom()
 },
 async 'account-rename'({ id, name }) {
 const next = await askText('新的账号名称', name)
@@ -3734,6 +3810,10 @@ if (btn) btn.disabled = false
 }
 }
 document.addEventListener('click', (event) => {
+const openMenu = document.querySelector('details.more-menu[open]')
+if (openMenu && (!openMenu.contains(event.target) || event.target.closest('.more-menu-item'))) {
+openMenu.open = false
+}
 const target = event.target.closest('[data-act]')
 if (!target || target.disabled) return
 const action = ACTIONS[target.dataset.act]
@@ -3742,6 +3822,12 @@ let args = {}
 try { args = target.dataset.args ? JSON.parse(target.dataset.args) : {} } catch { args = {} }
 Promise.resolve(action(args, target)).catch((error) => showNotice(error.message || String(error), 'err'))
 })
+document.addEventListener('scroll', (event) => {
+const el = event.target
+if (el && el.id === 'chat-stream') {
+S.chatPinnedToBottom = (el.scrollHeight - el.scrollTop - el.clientHeight) <= 48
+}
+}, true)
 document.addEventListener('change', async (event) => {
 const el = event.target
 if (el.matches('[data-act-change="switch-account"]')) {

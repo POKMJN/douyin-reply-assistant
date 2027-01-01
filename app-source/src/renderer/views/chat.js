@@ -30,7 +30,8 @@ function chatHeaderStatusHtml(contact) {
   if (!contact) return '<span class="muted">未选择联系人</span>'
   const mem = getContactMemorySync(contact)
   const tier = TIER_LABELS[mem?.relationship_tier || 'stranger'] || '路人'
-  const emo = EMOTION_LABELS[mem?.emotion?.state || 'neutral'] || '平静'
+  const emoState = mem?.emotion?.state || 'neutral'
+  const emo = EMOTION_LABELS[emoState] || '平静'
   const tripped = Boolean(mem?.emotionBreaker?.active || contact.profile?.handoff)
   const aiOff = (S.data.automation.aiDisabledContacts || []).includes(contact.name)
   const blacked = (S.data.automation.blacklist || []).includes(contact.name)
@@ -45,19 +46,27 @@ function chatHeaderStatusHtml(contact) {
   const drawerOpen = isOverlay ? S.overlayDrawerOpen : S.drawerOpen
   const drawerBtnText = isOverlay ? (drawerOpen ? '收起记忆' : '记忆') : (drawerOpen ? '隐藏记忆' : '记忆抽屉')
   return `
-    <div class="row" style="justify-content:space-between">
-      <div class="row" style="gap:6px">
-        <strong style="font-size:15px">${esc(contact.name)}</strong>
+    <div class="chat-header-row">
+      <div class="chat-header-left">
+        <strong class="chat-header-name" title="${esc(contact.name)}">${esc(contact.name)}</strong>
         <span class="pill">${esc(tier)}</span>
-        <span class="pill">${esc(emo)}</span>
         <span class="pill ${modeCap.toneClass}">${esc(modeCap.text)}</span>
+        ${emoState !== 'neutral' ? `<span class="pill">${esc(emo)}</span>` : ''}
         ${tripped ? '<span class="pill is-tripped">▲ 熔断中</span>' : ''}
+        ${aiOff ? '<span class="pill is-locked">AI已关</span>' : ''}
+        ${blacked ? '<span class="pill is-budget-halt">已拉黑</span>' : ''}
       </div>
-      <div class="row" style="gap:5px">
-        <button class="btn small ${aiOff ? '' : 'primary'}" data-act="toggle-contact-ai" data-args='${esc(JSON.stringify({ name: contact.name }))}'>${aiOff ? '允许AI' : '禁AI'}</button>
-        <button class="btn small ${blacked ? 'danger' : ''}" data-act="toggle-contact-black" data-args='${esc(JSON.stringify({ name: contact.name }))}'>${blacked ? '移出黑名单' : '拉黑'}</button>
-        <button class="btn small" data-act="toggle-profile-edit">${S.profileEditing ? '收起资料' : '资料设置'}</button>
+      <div class="chat-header-actions">
         <button class="btn small" data-act="toggle-drawer">${drawerBtnText}</button>
+        <details class="more-menu" id="chat-more-menu">
+          <summary class="btn small">更多 ▾</summary>
+          <div class="more-menu-pop">
+            <button class="more-menu-item" data-act="toggle-contact-ai" data-args='${esc(JSON.stringify({ name: contact.name }))}'>${aiOff ? '允许 AI 回复' : '禁止 AI 回复'}</button>
+            <button class="more-menu-item" data-act="toggle-profile-edit">${S.profileEditing ? '收起资料设置' : '资料设置'}</button>
+            <div class="more-menu-sep"></div>
+            <button class="more-menu-item${blacked ? '' : ' is-danger'}" data-act="toggle-contact-black" data-args='${esc(JSON.stringify({ name: contact.name }))}'>${blacked ? '移出黑名单' : '拉黑联系人'}</button>
+          </div>
+        </details>
       </div>
     </div>`
 }
@@ -75,12 +84,15 @@ function formatLatestPreviewHint(contact) {
   return ''
 }
 
-function chatStreamHtml(contact) {
-  if (!contact) return ''
+function chatStreamParts(contact) {
+  if (!contact) return { scope: '', sig: '', barHtml: '', bodyHtml: '' }
   const allMsgs = (contact.learning?.messages || []).slice(-60)
   const inCount = allMsgs.filter((m) => m && m.role !== 'me').length
   const outCount = allMsgs.length - inCount
   const filter = S.chatFilter === 'contact' || S.chatFilter === 'me' ? S.chatFilter : 'all'
+  const scope = `${contact.name || ''}|${filter}`
+  const last = allMsgs[allMsgs.length - 1]
+  const sig = `${scope}|${allMsgs.length}|${inCount}|${outCount}|${last?.at || ''}|${String(last?.text || '').slice(0, 40)}`
   const msgs = filter === 'contact'
     ? allMsgs.filter((m) => m && m.role !== 'me')
     : (filter === 'me' ? allMsgs.filter((m) => m && m.role === 'me') : allMsgs)
@@ -92,14 +104,14 @@ function chatStreamHtml(contact) {
     globalDefault: S.data.settings?.defaultReplyMode || 'economy',
   }).mode === 'full' ? '全面' : '经济'
 
-  const barHtml = `<div class="chat-stream-bar">
-    <span class="muted tnum" style="font-size:11.5px">共 ${allMsgs.length} 条（对方 ${inCount} / 我方 ${outCount}）</span>
+  const barHtml = `<span class="muted tnum chat-stream-count">${allMsgs.length} 条 · 对方 ${inCount} / 我方 ${outCount}</span>
     <span class="spacer"></span>
-    <button class="btn small chat-filter-btn${filter === 'all' ? ' is-active' : ''}" data-act="chat-filter" data-args='${esc(JSON.stringify({ filter: 'all' }))}'>全部</button>
-    <button class="btn small chat-filter-btn${filter === 'contact' ? ' is-active' : ''}" data-act="chat-filter" data-args='${esc(JSON.stringify({ filter: 'contact' }))}'>仅对方</button>
-    <button class="btn small chat-filter-btn${filter === 'me' ? ' is-active' : ''}" data-act="chat-filter" data-args='${esc(JSON.stringify({ filter: 'me' }))}'>仅我方</button>
-    <button class="btn small" data-act="learn-contact" data-args='${esc(JSON.stringify({ name: contact.name }))}'>同步聊天记录</button>
-  </div>`
+    <div class="seg chat-filter-seg">
+      <button class="seg-btn${filter === 'all' ? ' active' : ''}" data-act="chat-filter" data-args='${esc(JSON.stringify({ filter: 'all' }))}'>全部</button>
+      <button class="seg-btn${filter === 'contact' ? ' active' : ''}" data-act="chat-filter" data-args='${esc(JSON.stringify({ filter: 'contact' }))}'>对方</button>
+      <button class="seg-btn${filter === 'me' ? ' active' : ''}" data-act="chat-filter" data-args='${esc(JSON.stringify({ filter: 'me' }))}'>我方</button>
+    </div>
+    <button class="btn small" title="同步聊天记录" data-act="learn-contact" data-args='${esc(JSON.stringify({ name: contact.name }))}'>同步聊天记录</button>`
 
   let bodyHtml = ''
   if (!allMsgs.length) {
@@ -124,14 +136,22 @@ function chatStreamHtml(contact) {
       </div>`
     }).join('')
   }
-  return `<div class="chat-stream-box" id="chat-stream-box">${barHtml}<div class="chat-stream" id="chat-stream">${bodyHtml}</div></div>`
+  return { scope, sig, barHtml, bodyHtml }
+}
+
+function chatStreamHtml(contact) {
+  if (!contact) return ''
+  const parts = chatStreamParts(contact)
+  S.lastChatStreamScope = parts.scope
+  S.lastChatStreamSig = parts.sig
+  return `<div class="chat-stream-box" id="chat-stream-box"><div class="chat-stream-bar" id="chat-stream-bar">${parts.barHtml}</div><div class="chat-stream" id="chat-stream">${parts.bodyHtml}</div></div>`
 }
 
 function contactProfilePanelHtml(contact) {
   if (!contact || !S.profileEditing) return ''
   const profile = contact.profile || {}
   return `
-    <div class="panel">
+    <div class="panel chat-profile-panel">
       <div class="row" style="justify-content:space-between;margin-bottom:8px">
         <strong style="font-size:13px">联系人资料 · ${esc(contact.name)}</strong>
         <div class="row" style="gap:5px">
@@ -211,16 +231,16 @@ function chatView() {
     </div>
     <div class="chat-center">
       ${contact ? `
-        <div class="panel" id="chat-header-status" style="margin-bottom:0">${chatHeaderStatusHtml(contact)}</div>
+        <div class="panel chat-header" id="chat-header-status">${chatHeaderStatusHtml(contact)}</div>
         ${chatStreamHtml(contact)}
         ${contactProfilePanelHtml(contact)}
-        <div class="panel" style="margin-bottom:0">
+        <div class="panel chat-composer" id="chat-composer-panel">
           <div id="chat-composer-status">${chatComposerStatusHtml(contact)}</div>
           <div class="field"><textarea id="manual-text" placeholder="输入要发送的内容（切换或刷新不丢草稿）">${esc(manualVal)}</textarea></div>
-          <div class="row" style="margin-top:8px">
+          <div class="chat-composer-foot">
             <button class="btn primary" id="chat-send-btn" data-act="manual-send" ${sendDisabled ? 'disabled' : ''}>发送</button>
             <button class="btn" id="chat-ai-draft-btn" data-act="ai-draft" ${draftDisabled ? 'disabled' : ''}>AI 拟回复</button>
-            <span class="muted" id="manual-hint">${esc(formatLatestPreviewHint(contact))}</span>
+            <span class="muted chat-composer-hint" id="manual-hint">${esc(formatLatestPreviewHint(contact))}</span>
           </div>
         </div>` : '<div class="panel"><div class="empty">从左侧选择一个联系人</div></div>'}
     </div>

@@ -1,3 +1,23 @@
+## 抖音回复助手 v2.3.2（修复消息窗回弹、窗口拉伸自适应、界面精简与发现窗口内存快收）
+
+### 本版修复与改进
+- **修复聊天消息窗刷新跳回顶部 / 嵌套容器 Bug**（`src/renderer/views/chat.js`、`store.js`、`main.js`）：
+  - 移除会造成 `#chat-stream-box` 嵌套及重置滚动条的 `patchSlot('chat-stream-box', ...)`，改为 `patchChatStreamIncremental(contact)` 增量更新 `#chat-stream-bar` 与 `#chat-stream`。
+  - 消息列表签名未变化时不触碰 DOM，消除后台事件导致的跳顶闪屏；进入对话页、切联系人、切筛选自动滚到底部显示最新消息，用户上翻阅读历史时保持相对滚动位置。
+- **窗口拉伸自适应布局**（`src/renderer/styles/layout.css`、`views.css`）：
+  - 为对话页启用 `.view.is-chat` 弹性满高容器，移除 `.chat-stream-box` 固定 `max-height: 460px` 上限，拉伸窗口时聊天区域随高度无缝铺满，消除底部大块留白。
+  - 左右栏改为弹性宽度 `clamp(168px, 19vw, 250px)` / `clamp(236px, 23vw, 330px)`，资料编辑面板限制最大高度内部滚动不挤压消息区。
+- **精简界面按钮与胶囊噪音**（`src/renderer/views/chat.js`、`components.css`）：
+  - 顶部状态胶囊仅保留关系档位与模式（情绪非平静、熔断、AI关、拉黑时按需显示）；将低频/破坏性按钮（`禁止 AI 回复`、`资料设置`、`拉黑联系人`）收纳进 `更多 ▾` 下拉菜单。
+  - 筛选按钮合并为紧凑分段控件（`全部 | 对方 | 我方`）。
+- **发现窗口空闲快收（降后台内存）**（`electron/automation.cjs`）：
+  - 将隐藏视频发现窗口（`discoveryWindow`，单进程约 350–400 MB）空闲销毁超时从 `120s` 缩短为 `30s`，并在读取结束后刷新销毁计时。
+
+### 验收数据
+- 更新 `tests/59-v231-chat-stream.test.cjs` 并新增 `tests/60-v232-ui-scroll-and-memory.test.cjs`；桌面端全量单元测试与隐私检查全部通过。
+
+---
+
 ## 抖音回复助手 v2.3.1（修复聊天记录框只显示我方消息与“对方最近”误标）
 
 ### 本版修复

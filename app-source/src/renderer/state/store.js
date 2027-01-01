@@ -7,6 +7,9 @@ const S = {
   selected: '',
   contactSearch: '',
   chatFilter: 'all', // 'all' | 'contact' | 'me'
+  lastChatStreamSig: '',
+  lastChatStreamScope: '',
+  chatPinnedToBottom: true,
   draftsTab: 'all', // 'all' | 'reply' | 'proactive'
   drawerOpen: true,
   overlayDrawerOpen: false,
@@ -163,14 +166,53 @@ function restoreFocusState() {
   }
 }
 
-const scrollMemory = { section: null, values: [] }
+function scrollChatStreamToBottom() {
+  const el = document.getElementById('chat-stream')
+  if (!el) return false
+  el.scrollTop = el.scrollHeight
+  S.chatPinnedToBottom = true
+  return true
+}
+
+function patchChatStreamIncremental(contact) {
+  const barEl = document.getElementById('chat-stream-bar')
+  const streamEl = document.getElementById('chat-stream')
+  if (!barEl || !streamEl || typeof chatStreamParts !== 'function') return false
+  const parts = chatStreamParts(contact)
+  const scopeChanged = S.lastChatStreamScope !== parts.scope
+  if (!scopeChanged && S.lastChatStreamSig === parts.sig) return false
+  const wasNearBottom = scopeChanged || S.chatPinnedToBottom || (streamEl.scrollHeight - streamEl.scrollTop - streamEl.clientHeight) <= 48
+  const prevTop = streamEl.scrollTop
+  const prevHeight = streamEl.scrollHeight
+  barEl.innerHTML = parts.barHtml
+  streamEl.innerHTML = parts.bodyHtml
+  S.lastChatStreamScope = parts.scope
+  S.lastChatStreamSig = parts.sig
+  if (wasNearBottom) {
+    streamEl.scrollTop = streamEl.scrollHeight
+    S.chatPinnedToBottom = true
+  } else {
+    const delta = streamEl.scrollHeight - prevHeight
+    streamEl.scrollTop = Math.max(0, prevTop + delta)
+  }
+  return true
+}
+
+const scrollMemory = { section: null, values: [], chatTop: 0, chatPinned: true }
 function captureScrolls() {
   if (scrollMemory.section === S.section) {
     scrollMemory.values = [...document.querySelectorAll('.view, .list-scroll, .chat-center, .memory-drawer-body')]
       .map((el) => ({ cls: el.className, top: el.scrollTop }))
+    const stream = document.getElementById('chat-stream')
+    if (stream) {
+      scrollMemory.chatTop = stream.scrollTop
+      scrollMemory.chatPinned = S.chatPinnedToBottom || (stream.scrollHeight - stream.scrollTop - stream.clientHeight) <= 48
+    }
   } else {
     scrollMemory.section = S.section
     scrollMemory.values = []
+    scrollMemory.chatTop = 0
+    scrollMemory.chatPinned = true
   }
 }
 function restoreScrolls() {
@@ -178,6 +220,15 @@ function restoreScrolls() {
     const el = [...document.querySelectorAll('.view, .list-scroll, .chat-center, .memory-drawer-body')]
       .find((node) => node.className === saved.cls)
     if (el) el.scrollTop = saved.top
+  }
+  const stream = document.getElementById('chat-stream')
+  if (stream && S.section === 'chat') {
+    if (S.chatPinnedToBottom || scrollMemory.chatPinned) {
+      stream.scrollTop = stream.scrollHeight
+      S.chatPinnedToBottom = true
+    } else {
+      stream.scrollTop = scrollMemory.chatTop
+    }
   }
 }
 

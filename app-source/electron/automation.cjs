@@ -1913,6 +1913,10 @@ class DouyinService {
     } catch (error) {
       this.log('video_comments_unavailable', `${name} 视频评论未读取`, { name, error: error.message })
       return { videoCommentError: error.message || 'video_comments_unavailable', videoPageUrlFound: hasShareUrl }
+    } finally {
+      if (hasShareUrl && this.discoveryWindow && !this.discoveryWindow.isDestroyed()) {
+        this.scheduleDiscoveryCleanup()
+      }
     }
   }
 
@@ -2205,7 +2209,7 @@ class DouyinService {
     return this.discoveryWindow
   }
 
-  // 发现窗口用完即毁：常驻隐藏浏览器窗口是后台内存的主要来源之一（空闲 2 分钟后销毁）
+  // 发现窗口用完即毁：常驻隐藏浏览器窗口是后台内存的主要来源之一（空闲 30 秒后销毁）
   scheduleDiscoveryCleanup() {
     if (this._discoveryCleanupTimer) clearTimeout(this._discoveryCleanupTimer)
     this._discoveryCleanupTimer = setTimeout(() => {
@@ -2214,7 +2218,7 @@ class DouyinService {
         try { this.discoveryWindow.destroy() } catch { /* ignore */ }
       }
       this.discoveryWindow = null
-    }, 2 * 60 * 1000)
+    }, 30 * 1000)
   }
 
   async openLogin() {
