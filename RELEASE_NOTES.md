@@ -1,4 +1,19 @@
-﻿## 抖音回复助手 v2.1.0（收拢 Git 主线、修复数据覆盖与日志膨胀、全量单测归零失败）
+﻿## 抖音回复助手 v2.1.1（可靠性加固：损坏回滚、安全退出、防删号竞态、托盘缓存、打包器防误删）
+
+### 本版修复与加固
+- **`state.json` 损坏自动回滚**（`electron/storage.cjs`）：`backupPreviousState()` 仅在主文件 JSON 合法时轮转备份，避免损坏文件覆盖健康 `state.prev.json`；`read()` 解析失败时按 `state.prev.json → state.prev2.json → defaults` 顺序自动恢复，并写入 `storage_recovered` 告警日志。
+- **安全异步退出**（`electron/main.cjs`）：`before-quit` 改用 `event.preventDefault()` + 5 秒超时兜底，确保 `douyin.destroy()` 与协议注销完成后再退出。
+- **删账号防竞态与悬空引用**（`electron/main.cjs`）：`stopAccountServices()` 等待 `destroy()` 完成再删除目录，删完最后一个账号后清空 `activeAccount` 并刷新托盘。
+- **托盘菜单缓存与去抖**（`electron/main.cjs`）：缓存红点与托盘图标对象，并按状态签名去重，避免高频事件重复构建 PNG 和菜单。
+- **渲染层打包器防误删**（`tools/build-renderer.cjs`）：`compactSafeLines` 改为状态感知扫描，避免误删多行模板字符串中以 `//` 开头的文本行。
+
+### 验收数据
+- 新增 `tests/55-v211-hardening.test.cjs` 覆盖损坏回滚、防覆盖健康备份与模板字符串注释边界。
+- 桌面端全量单元测试 `tests/01..25 + 39..55` 全量通过。
+
+---
+
+## 抖音回复助手 v2.1.0（收拢 Git 主线、修复数据覆盖与日志膨胀、全量单测归零失败）
 
 ### 本版修复
 - **收拢唯一源码与版本号对齐**：以远端 `origin/main`（v1.3.8 / `ef7dcf1`）为基准恢复单一 Git 主线，统一升级版本号至 **`2.1.0`**（高于历史 `v1.3.x` 与 `v2.0.0` 标签，确保旧版客户端均可正常检测到更新）。

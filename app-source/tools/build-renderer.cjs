@@ -32,12 +32,57 @@ const CSS_ORDER = [
   'styles/views.css',
 ]
 
+// 状态感知安全行整理：跳过单行 // 注释与空行，但绝不误删多行模板字符串/引号内的内容
 function compactSafeLines(text) {
-  return String(text || '')
-    .split(/\r?\n/)
-    .map((line) => line.replace(/^\s+/, ''))
-    .filter((line) => line && !line.startsWith('//'))
-    .join('\n')
+  const src = String(text || '').replace(/\r\n/g, '\n')
+  const out = []
+  let inSingle = false
+  let inDouble = false
+  let inTemplate = false
+  let inBlockComment = false
+  let templateExprDepth = 0
+  let escape = false
+  const lines = src.split('\n')
+  for (const rawLine of lines) {
+    const trimmed = rawLine.replace(/^\s+/, '')
+    const atTopText = !inSingle && !inDouble && !inTemplate && !inBlockComment
+    if (atTopText && (!trimmed || trimmed.startsWith('//'))) continue
+    out.push(inTemplate || inSingle || inDouble ? rawLine : trimmed)
+    for (let i = 0; i < rawLine.length; i += 1) {
+      const ch = rawLine[i]
+      const next = rawLine[i + 1]
+      if (inBlockComment) {
+        if (ch === '*' && next === '/') { inBlockComment = false; i += 1 }
+        continue
+      }
+      if (inSingle) {
+        if (escape) { escape = false; continue }
+        if (ch === '\\') escape = true
+        else if (ch === "'") inSingle = false
+        continue
+      }
+      if (inDouble) {
+        if (escape) { escape = false; continue }
+        if (ch === '\\') escape = true
+        else if (ch === '"') inDouble = false
+        continue
+      }
+      if (inTemplate) {
+        if (escape) { escape = false; continue }
+        if (ch === '\\') escape = true
+        else if (ch === '`') inTemplate = false
+        else if (ch === '$' && next === '{') { templateExprDepth += 1; inTemplate = false; i += 1 }
+        continue
+      }
+      if (ch === '/' && next === '/') break
+      if (ch === '/' && next === '*') { inBlockComment = true; i += 1; continue }
+      if (ch === "'") inSingle = true
+      else if (ch === '"') inDouble = true
+      else if (ch === '`') inTemplate = true
+      else if (ch === '}' && templateExprDepth > 0) { templateExprDepth -= 1; inTemplate = true }
+    }
+  }
+  return out.join('\n')
 }
 
 function wrapCjsModule(relPath, globalName) {
@@ -96,4 +141,4 @@ function build() {
 }
 
 if (require.main === module) build()
-module.exports = { build, JS_ORDER, CSS_ORDER }
+module.exports = { build, compactSafeLines, JS_ORDER, CSS_ORDER }

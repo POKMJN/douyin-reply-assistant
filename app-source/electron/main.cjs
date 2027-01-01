@@ -55,6 +55,11 @@ let midnightResetTimer = null
 let trimStartupTimer = null
 let trimIntervalTimer = null
 let latestTrayMenuModel = null
+let lastTraySignature = ''
+let cachedTrayAlertDot = null
+let cachedTrayAlertImg = null
+let cachedTrayNormalImg = null
+let quitCleanupDone = false
 const notificationCoordinator = createNotificationCoordinator()
 const knownDraftIdsByAccount = new Map()
 
@@ -321,6 +326,20 @@ function getCurrentTrayModel() {
   return buildTrayMenuModel({ snapshot, state })
 }
 
+function getTrayIcons() {
+  if (!cachedTrayAlertDot) {
+    cachedTrayAlertDot = nativeImage.createFromBuffer(buildSolidDotPng(220, 38, 38, 14))
+  }
+  if (!cachedTrayAlertImg) {
+    cachedTrayAlertImg = cachedTrayAlertDot.isEmpty() ? nativeImage.createEmpty() : cachedTrayAlertDot.resize({ width: 16, height: 16 })
+  }
+  if (!cachedTrayNormalImg) {
+    const baseTrayIcon = imageOrFallback('tray-icon.png', 'app-icon.png')
+    cachedTrayNormalImg = baseTrayIcon.isEmpty() ? nativeImage.createEmpty() : baseTrayIcon.resize({ width: 16, height: 16 })
+  }
+  return { alertDot: cachedTrayAlertDot, alertImg: cachedTrayAlertImg, normalImg: cachedTrayNormalImg }
+}
+
 function refreshTrayMenu() {
   try {
     latestTrayMenuModel = getCurrentTrayModel()
@@ -330,11 +349,12 @@ function refreshTrayMenu() {
   if (isTrialMode || !tray) return latestTrayMenuModel
   try {
     const model = latestTrayMenuModel
-    const alertIcon = model.isAbnormal ? nativeImage.createFromBuffer(buildSolidDotPng(220, 38, 38, 14)) : null
-    const baseTrayIcon = imageOrFallback('tray-icon.png', 'app-icon.png')
-    const trayImg = model.isAbnormal && alertIcon && !alertIcon.isEmpty()
-      ? alertIcon.resize({ width: 16, height: 16 })
-      : (baseTrayIcon.isEmpty() ? nativeImage.createEmpty() : baseTrayIcon.resize({ width: 16, height: 16 }))
+    const signature = JSON.stringify([model.tooltip, Boolean(model.isAbnormal), model.items.map((i) => i.label)])
+    if (signature === lastTraySignature) return latestTrayMenuModel
+    lastTraySignature = signature
+    const { alertDot, alertImg, normalImg } = getTrayIcons()
+    const alertIcon = model.isAbnormal ? alertDot : null
+    const trayImg = model.isAbnormal && !alertImg.isEmpty() ? alertImg : normalImg
     tray.setImage(trayImg)
     tray.setToolTip(model.tooltip)
     tray.setContextMenu(Menu.buildFromTemplate([
@@ -629,11 +649,11 @@ function startAccountServices(accountId) {
   return entry
 }
 
-function stopAccountServices(accountId) {
+async function stopAccountServices(accountId) {
   const entry = services.get(accountId)
   if (!entry) return
-  try { entry.douyin?.destroy() } catch {}
   services.delete(accountId)
+  try { await entry.douyin?.destroy() } catch {}
 }
 
 function activateAccount(accountId) {
@@ -658,15 +678,21 @@ async function clearAccount(accountId, kind) {
     return { ok: true, kind: 'logout' }
   }
   if (kind === 'wipe') {
-    stopAccountServices(accountId)
+    await stopAccountServices(accountId)
     await session.fromPartition(accountPartition(accountId)).clearStorageData()
     fs.rmSync(path.join(accountRoot(), accountId), { recursive: true, force: true })
     const next = readAccountIndex()
     const list = next.list.filter((item) => item.id !== accountId)
     const active = next.active === accountId ? (list[0]?.id || null) : next.active
     writeAccountIndex({ active, list })
-    if (activeAccount === accountId && active) activateAccount(active)
-    if (!activeAccount && active) activateAccount(active)
+    if (activeAccount === accountId) {
+      activeAccount = null
+      if (active) activateAccount(active)
+      refreshTrayMenu()
+    } else if (!activeAccount && active) {
+      activateAccount(active)
+      refreshTrayMenu()
+    }
     return { ok: true, kind: 'wipe', active, accounts: list.map((item) => ({ ...item, ...accountSummary(item.id) })) }
   }
   throw new Error('未知的清除类型')
@@ -1120,9 +1146,11 @@ app.on('window-all-closed', () => {
   if (isQuitting || isTrialMode) app.quit()
 })
 
-app.on('before-quit', async () => {
-  appendBootLog(`[${new Date().toISOString()}] app before-quit (isQuitting=${isQuitting})\n`)
+app.on('before-quit', (event) => {
+  if (quitCleanupDone) return
+  event.preventDefault()
   isQuitting = true
+  appendBootLog(`[${new Date().toISOString()}] app before-quit cleanup start\n`)
   if (midnightResetTimer) {
     clearTimeout(midnightResetTimer)
     midnightResetTimer = null
@@ -1135,11 +1163,15 @@ app.on('before-quit', async () => {
     clearInterval(trimIntervalTimer)
     trimIntervalTimer = null
   }
-  for (const entry of services.values()) {
-    try { await entry.douyin?.destroy() } catch { /* ignore quit-time errors */ }
-  }
-  if (ownsBytedanceProtocol) {
-    app.removeAsDefaultProtocolClient(BYTEDANCE_PROTOCOL)
-    ownsBytedanceProtocol = false
-  }
+  const cleanups = [...services.values()].map((entry) => Promise.resolve().then(() => entry.douyin?.destroy()).catch(() => {}))
+  const timeout = new Promise((resolve) => setTimeout(resolve, 5000))
+  Promise.race([Promise.allSettled(cleanups), timeout]).finally(() => {
+    if (ownsBytedanceProtocol) {
+      try { app.removeAsDefaultProtocolClient(BYTEDANCE_PROTOCOL) } catch {}
+      ownsBytedanceProtocol = false
+    }
+    quitCleanupDone = true
+    appendBootLog(`[${new Date().toISOString()}] app before-quit cleanup done\n`)
+    app.quit()
+  })
 })

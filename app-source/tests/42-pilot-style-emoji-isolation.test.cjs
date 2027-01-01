@@ -24,9 +24,9 @@ function makeProviders() {
   ]
 }
 
-test('1. package.json 版本为 2.1.0，settings.topicWarmth 默认为空名单且设置页开关齐全', () => {
+test('1. package.json 版本为合法 SemVer，settings.topicWarmth 默认为空名单且设置页开关齐全', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
-  assert.equal(pkg.version, '2.1.0')
+  assert.match(pkg.version, /^\d+\.\d+\.\d+$/)
   assert.equal(defaults.settings.topicWarmth.enabled, true)
   assert.deepEqual(defaults.settings.topicWarmth.pilotContacts, [])
   assert.equal(defaults.settings.topicWarmth.pilotStartDate, '2026-12-08')

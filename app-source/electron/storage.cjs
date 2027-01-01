@@ -238,7 +238,8 @@ function migrateLegacy(input) {
 class JsonStorage {
   constructor(userDataPath) {
     this.filePath = path.join(userDataPath, 'state.json')
-    // 启动时滚动备份上一会话状态（保留 2 代）：数据损坏时可回滚
+    this.recoveredFrom = null
+    // 启动时滚动备份上一会话状态（保留 2 代）：数据损坏时可回滚；仅备份可解析的 JSON
     this.backupPreviousState()
     this.state = this.read()
   }
@@ -246,26 +247,54 @@ class JsonStorage {
   backupPreviousState() {
     try {
       if (!fs.existsSync(this.filePath)) return
+      // 损坏的 state.json 绝不覆盖可用的 state.prev.json
+      const raw = fs.readFileSync(this.filePath, 'utf8')
+      JSON.parse(raw)
       const dir = path.dirname(this.filePath)
       const prev = path.join(dir, 'state.prev.json')
       const prev2 = path.join(dir, 'state.prev2.json')
       try { if (fs.existsSync(prev)) fs.copyFileSync(prev, prev2) } catch { /* 轮转失败不阻塞启动 */ }
       try { fs.copyFileSync(this.filePath, prev) } catch { /* 备份失败不阻塞启动 */ }
-    } catch { /* 备份失败不阻塞启动 */ }
+    } catch { /* 当前主文件损坏或备份失败不阻塞启动 */ }
+  }
+
+  _tryReadCandidate(candidatePath) {
+    if (!fs.existsSync(candidatePath)) return { ok: false, missing: true }
+    const saved = JSON.parse(fs.readFileSync(candidatePath, 'utf8'))
+    return { ok: true, state: migrateLegacy(saved || {}) }
   }
 
   read() {
-    try {
-      const saved = JSON.parse(fs.readFileSync(this.filePath, 'utf8'))
-      if (saved && Number(saved.version) === 2) {
-        // v2 快路径：补齐新增字段后返回
-        const base = migrateLegacy(saved)
-        return base
+    const dir = path.dirname(this.filePath)
+    const candidates = [
+      { label: 'state.json', path: this.filePath },
+      { label: 'state.prev.json', path: path.join(dir, 'state.prev.json') },
+      { label: 'state.prev2.json', path: path.join(dir, 'state.prev2.json') },
+    ]
+    let mainCorrupt = false
+    for (let i = 0; i < candidates.length; i += 1) {
+      const c = candidates[i]
+      try {
+        const res = this._tryReadCandidate(c.path)
+        if (!res.ok) continue
+        if (i > 0) {
+          this.recoveredFrom = c.label
+          const warnLog = {
+            id: Date.now(),
+            at: new Date().toISOString(),
+            type: 'storage_recovered',
+            message: `检测到 state.json 损坏，已自动从 ${c.label} 恢复状态`,
+            detail: { recoveredFrom: c.label },
+          }
+          res.state.logs = [warnLog, ...(res.state.logs || [])].slice(0, 150)
+        }
+        return res.state
+      } catch {
+        if (i === 0) mainCorrupt = true
       }
-      return migrateLegacy(saved || {})
-    } catch {
-      return structuredClone(defaults)
     }
+    if (mainCorrupt) this.recoveredFrom = 'defaults'
+    return structuredClone(defaults)
   }
 
   get() {

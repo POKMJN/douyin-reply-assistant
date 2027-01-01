@@ -1044,91 +1044,101 @@ taboo: '禁忌雷区',
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 const fmtTime = (iso) => { try { return iso ? new Date(iso).toLocaleString('zh-CN', { hour12: false }) : '' } catch { return '' } }
 const fmtShortTime = (iso) => {
-try {
-if (!iso) return ''
-const d = new Date(iso)
-return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-} catch { return '' }
+  try {
+    if (!iso) return ''
+    const d = new Date(iso)
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  } catch { return '' }
 }
 const isTypingIn = (el) => el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT')
+
 function setPath(root, path, value) {
-const keys = path.split('.')
-let node = root
-for (let i = 0; i < keys.length - 1; i += 1) {
-if (!node[keys[i]] || typeof node[keys[i]] !== 'object') node[keys[i]] = {}
-node = node[keys[i]]
+  const keys = path.split('.')
+  let node = root
+  for (let i = 0; i < keys.length - 1; i += 1) {
+    if (!node[keys[i]] || typeof node[keys[i]] !== 'object') node[keys[i]] = {}
+    node = node[keys[i]]
+  }
+  node[keys.at(-1)] = value
 }
-node[keys.at(-1)] = value
-}
+
 function localDayKey(ms = Date.now()) {
-return UiHelpers.localIsoDateKey(ms)
+  return UiHelpers.localIsoDateKey(ms)
 }
+
 function localIsoDateKey(ms = Date.now()) {
-return UiHelpers.localIsoDateKey(ms)
+  return UiHelpers.localIsoDateKey(ms)
 }
+
 function computeBudgetSnapshot(data) {
-return UiHelpers.computeBudgetMetrics(data || {}, { dateKey: S?.dateOverride || '' })
+  return UiHelpers.computeBudgetMetrics(data || {}, { dateKey: S?.dateOverride || '' })
 }
+
 function getContactMemorySync(contact) {
-if (!contact) return null
-const cached = S.memoryByName[contact.name]
-if (cached) return cached
-if (contact.memory) return contact.memory
-const learning = contact.learning || {}
-return {
-contactName: contact.name,
-facts: Array.isArray(learning.facts) ? learning.facts : [],
-preferences: [],
-mentionedEvents: [],
-unfinishedTopics: [],
-emotion: { state: 'neutral', intensity: 1, consecutiveUpset3: 0 },
-emotionBreaker: { active: Boolean(contact.profile?.handoff), reason: contact.profile?.handoffReason || '' },
-relationship_tier: contact.profile?.relationshipTier || 'stranger',
-tier_locked: Boolean(contact.profile?.tierLocked),
-tierSignals: { effectiveBidirectionalTurns: 0, activeDays: 0, relationAnchors: [] },
+  if (!contact) return null
+  const cached = S.memoryByName[contact.name]
+  if (cached) return cached
+  if (contact.memory) return contact.memory
+  const learning = contact.learning || {}
+  return {
+    contactName: contact.name,
+    facts: Array.isArray(learning.facts) ? learning.facts : [],
+    preferences: [],
+    mentionedEvents: [],
+    unfinishedTopics: [],
+    emotion: { state: 'neutral', intensity: 1, consecutiveUpset3: 0 },
+    emotionBreaker: { active: Boolean(contact.profile?.handoff), reason: contact.profile?.handoffReason || '' },
+    relationship_tier: contact.profile?.relationshipTier || 'stranger',
+    tier_locked: Boolean(contact.profile?.tierLocked),
+    tierSignals: { effectiveBidirectionalTurns: 0, activeDays: 0, relationAnchors: [] },
+  }
 }
-}
+
 function getTrippedContacts(data) {
-const contacts = data?.contacts || []
-return contacts.filter((c) => {
-const mem = getContactMemorySync(c)
-return Boolean(mem?.emotionBreaker?.active || c.profile?.handoff)
-})
+  const contacts = data?.contacts || []
+  return contacts.filter((c) => {
+    const mem = getContactMemorySync(c)
+    return Boolean(mem?.emotionBreaker?.active || c.profile?.handoff)
+  })
 }
+
 function computeGlobalStatus(data) {
-return computeGlobalStateSnapshot(data).primaryStatus
+  return computeGlobalStateSnapshot(data).primaryStatus
 }
+
 function resolveTopbarModeCapsule(data) {
-const budget = computeBudgetSnapshot(data)
-const globalDefault = data?.settings?.defaultReplyMode || 'economy'
-if (S.section === 'chat' && S.selected) {
-const contact = (data?.contacts || []).find((c) => c.name === S.selected)
-const mem = getContactMemorySync(contact)
-return ModeResolver.deriveModeCapsule({
-budgetLevel: budget.budgetLevel,
-contactOverride: contact?.profile?.modeOverride || '',
-contactTier: mem?.relationship_tier || '',
-globalDefault,
-})
+  const budget = computeBudgetSnapshot(data)
+  const globalDefault = data?.settings?.defaultReplyMode || 'economy'
+  if (S.section === 'chat' && S.selected) {
+    const contact = (data?.contacts || []).find((c) => c.name === S.selected)
+    const mem = getContactMemorySync(contact)
+    return ModeResolver.deriveModeCapsule({
+      budgetLevel: budget.budgetLevel,
+      contactOverride: contact?.profile?.modeOverride || '',
+      contactTier: mem?.relationship_tier || '',
+      globalDefault,
+    })
+  }
+  return ModeResolver.deriveModeCapsule({
+    budgetLevel: budget.budgetLevel,
+    contactOverride: '',
+    contactTier: '',
+    globalDefault,
+  })
 }
-return ModeResolver.deriveModeCapsule({
-budgetLevel: budget.budgetLevel,
-contactOverride: '',
-contactTier: '',
-globalDefault,
-})
-}
+
 function relativeGapText(isoOrMs) {
-if (!isoOrMs) return '暂无记录'
-const ts = typeof isoOrMs === 'number' ? isoOrMs : new Date(isoOrMs).getTime()
-if (!Number.isFinite(ts) || ts <= 0) return '暂无记录'
-const mins = Math.max(0, Math.floor((Date.now() - ts) / 60000))
-if (mins < 1) return '刚刚'
-if (mins < 60) return `${mins} 分钟前`
-const hrs = Math.floor(mins / 60)
-if (hrs < 24) return `${hrs} 小时前`
-return `${Math.floor(hrs / 24)} 天前`
+  if (!isoOrMs) return '暂无记录'
+  const ts = typeof isoOrMs === 'number' ? isoOrMs : new Date(isoOrMs).getTime()
+  if (!Number.isFinite(ts) || ts <= 0) return '暂无记录'
+  const mins = Math.max(0, Math.floor((Date.now() - ts) / 60000))
+  if (mins < 1) return '刚刚'
+  if (mins < 60) return `${mins} 分钟前`
+  const hrs = Math.floor(mins / 60)
+  if (hrs < 24) return `${hrs} 小时前`
+  return `${Math.floor(hrs / 24)} 天前`
 }
+
 
 const S = {
 section: 'overview',
@@ -1356,20 +1366,20 @@ const proCapped = b.proactiveToday >= b.proactiveMax
 const proLocked = Boolean(S.data?.settings?.proactiveLocked || S.data?.proactiveEngine?.locked)
 const proCls = proLocked ? 'is-budget-halt' : (proCapped ? 'is-budget-warn' : '')
 return `<div class="budget-mini" data-act="nav" data-args='${esc(JSON.stringify({ section: 'overview', scrollBudget: true }))}' title="点击直达总览预算卡（本月 $${b.monthUsd.toFixed(2)}/$${b.monthlyBudgetUsd.toFixed(0)}）">
-<span class="bm-item">
-<span>钱闸</span>
-<span class="bm-bar"><span class="bm-fill ${moneyCls}" style="width:${b.moneyPct}%"></span></span>
-<span class="tnum">$${b.spentUsd.toFixed(2)}/$${b.dailyBudgetUsd.toFixed(2)} · ${b.moneyPct}%</span>
-</span>
-<span class="bm-item">
-<span>条数</span>
-<span class="bm-bar"><span class="bm-fill ${countCls}" style="width:${b.countPct}%"></span></span>
-<span class="tnum">${b.todayReplies}/${b.dailyLimit}</span>
-</span>
-<span class="bm-item ${proCls ? 'bm-pro-alert' : ''}">
-<span class="tnum">搭话 ${b.proactiveToday}/${b.proactiveMax}</span>
-</span>
-</div>`
+    <span class="bm-item">
+      <span>钱闸</span>
+      <span class="bm-bar"><span class="bm-fill ${moneyCls}" style="width:${b.moneyPct}%"></span></span>
+      <span class="tnum">$${b.spentUsd.toFixed(2)}/$${b.dailyBudgetUsd.toFixed(2)} · ${b.moneyPct}%</span>
+    </span>
+    <span class="bm-item">
+      <span>条数</span>
+      <span class="bm-bar"><span class="bm-fill ${countCls}" style="width:${b.countPct}%"></span></span>
+      <span class="tnum">${b.todayReplies}/${b.dailyLimit}</span>
+    </span>
+    <span class="bm-item ${proCls ? 'bm-pro-alert' : ''}">
+      <span class="tnum">搭话 ${b.proactiveToday}/${b.proactiveMax}</span>
+    </span>
+  </div>`
 }
 function topbarModeHtml() {
 const cap = resolveTopbarModeCapsule(S.data)
@@ -1378,18 +1388,18 @@ return `<span class="pill ${cap.toneClass}" title="生效模式与来源">${esc(
 function topbarPauseHtml() {
 const paused = Boolean(S.data?.automation?.paused)
 return `<button class="pill clickable ${paused ? 'is-tripped' : 'is-ok'}" data-act="toggle-pause-global" title="手动切换全局暂停/恢复">
-<span class="dot ${paused ? 'err' : 'ok'}"></span>
-<span>${paused ? '已总停' : '运行中'}</span>
-</button>`
+    <span class="dot ${paused ? 'err' : 'ok'}"></span>
+    <span>${paused ? '已总停' : '运行中'}</span>
+  </button>`
 }
 function topbarAccountHtml() {
 const active = (S.accounts.accounts || []).find((a) => a.id === S.accounts.active)
 const name = active?.name || '默认账号'
 const online = Boolean(S.status?.connected)
 return `<button class="pill clickable" data-act="nav" data-args='${esc(JSON.stringify({ section: 'settings' }))}' title="点击管理账号与登录态">
-<span class="dot ${online ? 'ok' : 'warn'}"></span>
-<span>${esc(name.slice(0, 8))}</span>
-</button>`
+    <span class="dot ${online ? 'ok' : 'warn'}"></span>
+    <span>${esc(name.slice(0, 8))}</span>
+  </button>`
 }
 function topbarThemeHtml() {
 const theme = S.data?.appearance?.theme || 'auto'
@@ -1416,25 +1426,25 @@ actionBtn = `<button class="btn small" data-act="nav" data-args='${esc(JSON.stri
 actionBtn = `<button class="btn small" data-act="nav" data-args='${esc(JSON.stringify({ section: 'drafts', tab: 'proactive' }))}'>查看搭话</button>`
 }
 return `<div class="global-banner ${g.cls}">
-<span>${g.prefix} ${esc(g.banner)}</span>
-<span class="spacer"></span>
-${actionBtn}
-</div>`
+    <span>${g.prefix} ${esc(g.banner)}</span>
+    <span class="spacer"></span>
+    ${actionBtn}
+  </div>`
 }
 function topbarHtml() {
 return `<div class="topbar">
-<h2>${SECTION_TITLES[S.section] || ''}</h2>
-${S.notice ? `<div id="topbar-notice" class="notice ${S.notice.kind}">${esc(S.notice.message)}</div>` : '<div id="topbar-notice" style="display:none"></div>'}
-<div class="topbar-slots">
-<span id="topbar-account">${topbarAccountHtml()}</span>
-<span id="topbar-status">${topbarStatusHtml()}</span>
-<span id="topbar-budget">${topbarBudgetHtml()}</span>
-<span id="topbar-mode">${topbarModeHtml()}</span>
-<span id="topbar-pause-btn">${topbarPauseHtml()}</span>
-<span id="topbar-theme">${topbarThemeHtml()}</span>
-</div>
-</div>
-<div id="global-banner" class="global-banner-wrap">${globalBannerHtml()}</div>`
+    <h2>${SECTION_TITLES[S.section] || ''}</h2>
+    ${S.notice ? `<div id="topbar-notice" class="notice ${S.notice.kind}">${esc(S.notice.message)}</div>` : '<div id="topbar-notice" style="display:none"></div>'}
+    <div class="topbar-slots">
+      <span id="topbar-account">${topbarAccountHtml()}</span>
+      <span id="topbar-status">${topbarStatusHtml()}</span>
+      <span id="topbar-budget">${topbarBudgetHtml()}</span>
+      <span id="topbar-mode">${topbarModeHtml()}</span>
+      <span id="topbar-pause-btn">${topbarPauseHtml()}</span>
+      <span id="topbar-theme">${topbarThemeHtml()}</span>
+    </div>
+  </div>
+  <div id="global-banner" class="global-banner-wrap">${globalBannerHtml()}</div>`
 }
 
 function railBadgeHtml() {
@@ -1472,26 +1482,26 @@ S.lastDraftsSig = `${draftInfo.total}:${draftInfo.tone}`
 S.lastOverviewSig = `${snap.alertCount}:${snap.primaryStatus.cls}`
 S.lastLockDotSig = `${snap.lockDot.visible}:${snap.lockDot.tone}:${snap.lockDot.title}`
 return `<div class="rail">
-<div class="rail-brand">
-<span class="rail-brand-title">抖音回复助手</span>
-<span class="rail-brand-meta">${railLockDotHtml()}<small>v${esc(S.info?.version || '')}</small></span>
-</div>
-<div class="rail-nav">
-${navItems.map(([key, label, icon]) => `
-<button class="rail-item ${S.section === key ? 'active' : ''}" data-act="nav" data-args='${esc(JSON.stringify({ section: key }))}' title="${key === 'drafts' ? esc(draftInfo.title) : esc(label)}">
-<span class="rail-item-main"><span class="rail-ico">${icon}</span><span class="rail-label">${label}</span></span>
-${key === 'drafts' ? railBadgeHtml() : (key === 'overview' ? railOverviewBadgeHtml() : '')}
-</button>`).join('')}
-</div>
-<div class="rail-bottom">
-<div class="field">
-<label class="rail-label">当前账号</label>
-<select data-act-change="switch-account" title="切换账号">
-${(S.accounts.accounts || []).map((a) => `<option value="${esc(a.id)}" ${S.accounts.active === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}
-</select>
-</div>
-</div>
-</div>`
+    <div class="rail-brand">
+      <span class="rail-brand-title">抖音回复助手</span>
+      <span class="rail-brand-meta">${railLockDotHtml()}<small>v${esc(S.info?.version || '')}</small></span>
+    </div>
+    <div class="rail-nav">
+      ${navItems.map(([key, label, icon]) => `
+        <button class="rail-item ${S.section === key ? 'active' : ''}" data-act="nav" data-args='${esc(JSON.stringify({ section: key }))}' title="${key === 'drafts' ? esc(draftInfo.title) : esc(label)}">
+          <span class="rail-item-main"><span class="rail-ico">${icon}</span><span class="rail-label">${label}</span></span>
+          ${key === 'drafts' ? railBadgeHtml() : (key === 'overview' ? railOverviewBadgeHtml() : '')}
+        </button>`).join('')}
+    </div>
+    <div class="rail-bottom">
+      <div class="field">
+        <label class="rail-label">当前账号</label>
+        <select data-act-change="switch-account" title="切换账号">
+          ${(S.accounts.accounts || []).map((a) => `<option value="${esc(a.id)}" ${S.accounts.active === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}
+        </select>
+      </div>
+    </div>
+  </div>`
 }
 
 function memoryEmotionSectionHtml(contact, memory) {
@@ -1512,49 +1522,49 @@ const emoCls = (emotion.state === 'upset' || emotion.state === 'boundary_risk')
 const tierBtns = [['stranger', '路人'], ['acquaintance', '熟面'], ['regular', '熟客']]
 const overrideBtns = [['follow', '跟随档位'], ['economy', '经济'], ['full', '全面']]
 return `
-${isTripped ? `
-<div class="mem-block" style="background:var(--err-bg);border-color:var(--err-border)">
-<div class="row" style="justify-content:space-between;margin-bottom:4px">
-<span class="pill is-tripped">▲ 情绪熔断中</span>
-<button class="btn small primary" data-act="release-breaker" data-args='${esc(JSON.stringify({ name: contact.name }))}'>解除熔断</button>
-</div>
-<div class="muted err">原因：${esc(breaker.detail || breaker.reason || contact.profile?.handoffReason || '情绪高风险')}</div>
-</div>` : ''}
-<div class="mem-block">
-<div class="row" style="justify-content:space-between;margin-bottom:6px">
-<span class="muted">当前情绪</span>
-<span class="pill ${emoCls}">${esc(emoLabel)} · 强度 <span class="tnum">${Number(emotion.intensity) || 1}</span></span>
-</div>
-<div class="row" style="justify-content:space-between;margin-bottom:8px">
-<span class="muted">连续低落计数</span>
-<span class="tnum muted">${Number(emotion.consecutiveUpset3) || 0} / 2</span>
-</div>
-<div class="row" style="justify-content:space-between;margin-bottom:6px">
-<span class="muted">关系档位</span>
-<div class="row" style="gap:4px">
-${tier === 'vip_customer' ? '<span class="pill is-ok">★ 贵宾</span>' : ''}
-${tier === 'blocked' ? '<span class="pill is-budget-halt">■ 已拉黑</span>' : ''}
-<span class="pill ${tierLocked ? 'is-locked' : ''}">${tierLocked ? '🔒 已锁定' : '自动评估'}</span>
-</div>
-</div>
-<div class="row" style="justify-content:space-between;margin-bottom:6px">
-<div class="seg">
-${tierBtns.map(([val, text]) => `
-<button class="seg-btn ${tier === val ? 'active' : ''}" data-act="set-contact-tier" data-args='${esc(JSON.stringify({ name: contact.name, tier: val }))}'>${text}</button>
-`).join('')}
-</div>
-<button class="switch ${tierLocked ? 'on' : ''}" data-act="toggle-tier-lock" data-args='${esc(JSON.stringify({ name: contact.name, locked: !tierLocked }))}' title="锁定/解锁关系档位"></button>
-</div>
-${tierLocked ? `<div class="muted" style="margin-bottom:6px">🔒 号主已锁定，算法升降档与 30 天自动降档均已豁免</div>` : ''}
-<div class="row" style="justify-content:space-between;margin-top:6px;padding-top:6px;border-top:1px solid var(--border)">
-<span class="muted">回复模式</span>
-<div class="seg">
-${overrideBtns.map(([val, text]) => `
-<button class="seg-btn ${modeOverride === val ? 'active' : ''}" data-act="set-contact-mode" data-args='${esc(JSON.stringify({ name: contact.name, mode: val }))}'>${text}</button>
-`).join('')}
-</div>
-</div>
-</div>`
+    ${isTripped ? `
+      <div class="mem-block" style="background:var(--err-bg);border-color:var(--err-border)">
+        <div class="row" style="justify-content:space-between;margin-bottom:4px">
+          <span class="pill is-tripped">▲ 情绪熔断中</span>
+          <button class="btn small primary" data-act="release-breaker" data-args='${esc(JSON.stringify({ name: contact.name }))}'>解除熔断</button>
+        </div>
+        <div class="muted err">原因：${esc(breaker.detail || breaker.reason || contact.profile?.handoffReason || '情绪高风险')}</div>
+      </div>` : ''}
+    <div class="mem-block">
+      <div class="row" style="justify-content:space-between;margin-bottom:6px">
+        <span class="muted">当前情绪</span>
+        <span class="pill ${emoCls}">${esc(emoLabel)} · 强度 <span class="tnum">${Number(emotion.intensity) || 1}</span></span>
+      </div>
+      <div class="row" style="justify-content:space-between;margin-bottom:8px">
+        <span class="muted">连续低落计数</span>
+        <span class="tnum muted">${Number(emotion.consecutiveUpset3) || 0} / 2</span>
+      </div>
+      <div class="row" style="justify-content:space-between;margin-bottom:6px">
+        <span class="muted">关系档位</span>
+        <div class="row" style="gap:4px">
+          ${tier === 'vip_customer' ? '<span class="pill is-ok">★ 贵宾</span>' : ''}
+          ${tier === 'blocked' ? '<span class="pill is-budget-halt">■ 已拉黑</span>' : ''}
+          <span class="pill ${tierLocked ? 'is-locked' : ''}">${tierLocked ? '🔒 已锁定' : '自动评估'}</span>
+        </div>
+      </div>
+      <div class="row" style="justify-content:space-between;margin-bottom:6px">
+        <div class="seg">
+          ${tierBtns.map(([val, text]) => `
+            <button class="seg-btn ${tier === val ? 'active' : ''}" data-act="set-contact-tier" data-args='${esc(JSON.stringify({ name: contact.name, tier: val }))}'>${text}</button>
+          `).join('')}
+        </div>
+        <button class="switch ${tierLocked ? 'on' : ''}" data-act="toggle-tier-lock" data-args='${esc(JSON.stringify({ name: contact.name, locked: !tierLocked }))}' title="锁定/解锁关系档位"></button>
+      </div>
+      ${tierLocked ? `<div class="muted" style="margin-bottom:6px">🔒 号主已锁定，算法升降档与 30 天自动降档均已豁免</div>` : ''}
+      <div class="row" style="justify-content:space-between;margin-top:6px;padding-top:6px;border-top:1px solid var(--border)">
+        <span class="muted">回复模式</span>
+        <div class="seg">
+          ${overrideBtns.map(([val, text]) => `
+            <button class="seg-btn ${modeOverride === val ? 'active' : ''}" data-act="set-contact-mode" data-args='${esc(JSON.stringify({ name: contact.name, mode: val }))}'>${text}</button>
+          `).join('')}
+        </div>
+      </div>
+    </div>`
 }
 function memoryFactsTabHtml(contact, memory) {
 const facts = (memory?.facts || []).length ? memory.facts : (contact?.learning?.facts || [])
@@ -1567,16 +1577,16 @@ const quote = typeof item === 'object' ? (item?.source_quote || '') : ''
 const qKey = `${contact.name}:${idx}`
 const expanded = Boolean(S.expandedQuotes[qKey])
 return `<div class="mem-item">
-<div class="row" style="justify-content:space-between;gap:4px">
-<span class="pill">${esc(FACT_CATEGORY_LABELS[cat] || cat)}</span>
-<span class="pill ${ttl.tone === 'warn' ? 'is-budget-warn' : ttl.tone === 'err' ? 'is-budget-halt' : ''}">${esc(ttl.text)}</span>
-<span class="spacer"></span>
-${quote ? `<button class="btn small" data-act="toggle-quote" data-args='${esc(JSON.stringify({ key: qKey }))}'>${expanded ? '收起出处' : '原话'}</button>` : ''}
-<button class="btn small danger" data-act="delete-memory-item" data-args='${esc(JSON.stringify({ name: contact.name, listName: 'facts', index: idx, text }))}'>删</button>
-</div>
-<div style="margin-top:4px">${esc(text)}</div>
-${quote && expanded ? `<div class="mem-quote">原话出处：「${esc(quote)}」</div>` : ''}
-</div>`
+      <div class="row" style="justify-content:space-between;gap:4px">
+        <span class="pill">${esc(FACT_CATEGORY_LABELS[cat] || cat)}</span>
+        <span class="pill ${ttl.tone === 'warn' ? 'is-budget-warn' : ttl.tone === 'err' ? 'is-budget-halt' : ''}">${esc(ttl.text)}</span>
+        <span class="spacer"></span>
+        ${quote ? `<button class="btn small" data-act="toggle-quote" data-args='${esc(JSON.stringify({ key: qKey }))}'>${expanded ? '收起出处' : '原话'}</button>` : ''}
+        <button class="btn small danger" data-act="delete-memory-item" data-args='${esc(JSON.stringify({ name: contact.name, listName: 'facts', index: idx, text }))}'>删</button>
+      </div>
+      <div style="margin-top:4px">${esc(text)}</div>
+      ${quote && expanded ? `<div class="mem-quote">原话出处：「${esc(quote)}」</div>` : ''}
+    </div>`
 }).join('')
 }
 function memoryListTabHtml(contact, listName, items, emptyText) {
@@ -1585,12 +1595,12 @@ return items.map((item, idx) => {
 const text = typeof item === 'string' ? item : (item?.text || item?.summary || '')
 const at = typeof item === 'object' ? (item?.at || '') : ''
 return `<div class="mem-item">
-<div class="row" style="justify-content:space-between">
-<span class="muted tnum">${fmtShortTime(at) || '记录'}</span>
-<button class="btn small danger" data-act="delete-memory-item" data-args='${esc(JSON.stringify({ name: contact.name, listName, index: idx, text }))}'>删</button>
-</div>
-<div style="margin-top:3px">${esc(text)}</div>
-</div>`
+      <div class="row" style="justify-content:space-between">
+        <span class="muted tnum">${fmtShortTime(at) || '记录'}</span>
+        <button class="btn small danger" data-act="delete-memory-item" data-args='${esc(JSON.stringify({ name: contact.name, listName, index: idx, text }))}'>删</button>
+      </div>
+      <div style="margin-top:3px">${esc(text)}</div>
+    </div>`
 }).join('')
 }
 function memoryDrawerBodyHtml(contact) {
@@ -1606,26 +1616,26 @@ if (S.memoryTab === 'facts') tabBody = memoryFactsTabHtml(contact, memory)
 else if (S.memoryTab === 'topicLog') tabBody = memoryListTabHtml(contact, 'topicLog', topics, '暂无中期话题记录')
 else tabBody = memoryListTabHtml(contact, 'mediaLog', media, '暂无视频上下文')
 return `
-${!memEnabled ? `<div class="pill is-locked" style="width:100%;justify-content:center;margin-bottom:8px;border-radius:8px;padding:5px 8px">🔒 长期记忆已关闭（仅展示历史存量，不再新提炼）</div>` : ''}
-${suggestion && suggestion.suggestedTier ? `
-<div class="mem-block" style="background:var(--warn-bg);border-color:var(--warn-border)">
-<div class="muted warn" style="font-weight:600;margin-bottom:4px">档位调整建议：${esc(TIER_LABELS[suggestion.suggestedTier] || suggestion.suggestedTier)}</div>
-<div class="muted" style="margin-bottom:6px">${esc(suggestion.reason || '依据近期双向互动信号')}</div>
-<div class="row">
-<button class="btn small primary" data-act="confirm-tier-suggestion" data-args='${esc(JSON.stringify({ name: contact.name, tier: suggestion.suggestedTier }))}'>确认</button>
-<button class="btn small" data-act="dismiss-tier-suggestion" data-args='${esc(JSON.stringify({ name: contact.name }))}'>忽略</button>
-</div>
-</div>` : ''}
-${memoryEmotionSectionHtml(contact, memory)}
-<div class="row" style="justify-content:space-between;margin-bottom:8px">
-<div class="seg">
-<button class="seg-btn ${S.memoryTab === 'facts' ? 'active' : ''}" data-act="memory-tab" data-args='{"tab":"facts"}'>长期事实</button>
-<button class="seg-btn ${S.memoryTab === 'topicLog' ? 'active' : ''}" data-act="memory-tab" data-args='{"tab":"topicLog"}'>中期话题</button>
-<button class="seg-btn ${S.memoryTab === 'mediaLog' ? 'active' : ''}" data-act="memory-tab" data-args='{"tab":"mediaLog"}'>视频</button>
-</div>
-<button class="btn small danger" data-act="clear-contact-memory" data-args='${esc(JSON.stringify({ name: contact.name }))}'>清空</button>
-</div>
-${tabBody}`
+    ${!memEnabled ? `<div class="pill is-locked" style="width:100%;justify-content:center;margin-bottom:8px;border-radius:8px;padding:5px 8px">🔒 长期记忆已关闭（仅展示历史存量，不再新提炼）</div>` : ''}
+    ${suggestion && suggestion.suggestedTier ? `
+      <div class="mem-block" style="background:var(--warn-bg);border-color:var(--warn-border)">
+        <div class="muted warn" style="font-weight:600;margin-bottom:4px">档位调整建议：${esc(TIER_LABELS[suggestion.suggestedTier] || suggestion.suggestedTier)}</div>
+        <div class="muted" style="margin-bottom:6px">${esc(suggestion.reason || '依据近期双向互动信号')}</div>
+        <div class="row">
+          <button class="btn small primary" data-act="confirm-tier-suggestion" data-args='${esc(JSON.stringify({ name: contact.name, tier: suggestion.suggestedTier }))}'>确认</button>
+          <button class="btn small" data-act="dismiss-tier-suggestion" data-args='${esc(JSON.stringify({ name: contact.name }))}'>忽略</button>
+        </div>
+      </div>` : ''}
+    ${memoryEmotionSectionHtml(contact, memory)}
+    <div class="row" style="justify-content:space-between;margin-bottom:8px">
+      <div class="seg">
+        <button class="seg-btn ${S.memoryTab === 'facts' ? 'active' : ''}" data-act="memory-tab" data-args='{"tab":"facts"}'>长期事实</button>
+        <button class="seg-btn ${S.memoryTab === 'topicLog' ? 'active' : ''}" data-act="memory-tab" data-args='{"tab":"topicLog"}'>中期话题</button>
+        <button class="seg-btn ${S.memoryTab === 'mediaLog' ? 'active' : ''}" data-act="memory-tab" data-args='{"tab":"mediaLog"}'>视频</button>
+      </div>
+      <button class="btn small danger" data-act="clear-contact-memory" data-args='${esc(JSON.stringify({ name: contact.name }))}'>清空</button>
+    </div>
+    ${tabBody}`
 }
 function memoryDrawerHtml(contact) {
 const bp = getResponsiveBreakpoint()
@@ -1639,13 +1649,13 @@ overlayOpen ? 'is-overlay-open' : '',
 dockedCollapsed ? 'is-docked-collapsed' : '',
 ].filter(Boolean).join(' ')
 return `<div id="memory-drawer-backdrop" class="memory-drawer-backdrop${overlayOpen ? ' is-open' : ''}" data-act="close-drawer"></div>
-<div id="memory-drawer" class="${cls}">
-<div class="memory-drawer-hd">
-<span>记忆与关系</span>
-<button class="btn small" data-act="close-drawer">收起</button>
-</div>
-<div class="memory-drawer-body" id="memory-drawer-body">${memoryDrawerBodyHtml(contact)}</div>
-</div>`
+  <div id="memory-drawer" class="${cls}">
+    <div class="memory-drawer-hd">
+      <span>记忆与关系</span>
+      <button class="btn small" data-act="close-drawer">收起</button>
+    </div>
+    <div class="memory-drawer-body" id="memory-drawer-body">${memoryDrawerBodyHtml(contact)}</div>
+  </div>`
 }
 
 function logGroupHash(str) {
@@ -1720,33 +1730,33 @@ let expandedHtml = ''
 if (expanded) {
 if (group.count > 1) {
 expandedHtml = `<div class="log-clean-children">
-${group.entries.map((item) => {
+        ${group.entries.map((item) => {
 const detailStr = formatLogDetailText(item.detail)
 return `<div class="log-clean-child">
-<span class="log-clean-time tnum">${esc(fmtTime(item.at) || '--:--')}</span>
-<span class="log-clean-child-msg">${esc(item.message || '')}${detailStr ? ` <span class="log-clean-child-detail">${esc(detailStr)}</span>` : ''}</span>
-</div>`
+            <span class="log-clean-time tnum">${esc(fmtTime(item.at) || '--:--')}</span>
+            <span class="log-clean-child-msg">${esc(item.message || '')}${detailStr ? ` <span class="log-clean-child-detail">${esc(detailStr)}</span>` : ''}</span>
+          </div>`
 }).join('')}
-</div>`
+      </div>`
 } else {
 const only = group.entries[0] || {}
 const detailStr = formatLogDetailText(only.detail)
 expandedHtml = `<div class="log-clean-children">
-<div class="log-clean-child">
-<span class="log-clean-time tnum">${esc(fmtTime(only.at) || '--:--')}</span>
-<span class="log-clean-child-msg">${esc(only.message || '')}${detailStr ? `<div class="log-clean-child-detail">${esc(detailStr)}</div>` : ''}</span>
-</div>
-</div>`
+        <div class="log-clean-child">
+          <span class="log-clean-time tnum">${esc(fmtTime(only.at) || '--:--')}</span>
+          <span class="log-clean-child-msg">${esc(only.message || '')}${detailStr ? `<div class="log-clean-child-detail">${esc(detailStr)}</div>` : ''}</span>
+        </div>
+      </div>`
 }
 }
 return `<div class="log-clean-row${expanded ? ' is-expanded' : ''}" data-act="toggle-log-group" data-args='${esc(JSON.stringify({ id: group.id }))}' data-group-id="${esc(group.id)}">
-<div class="log-clean-main">
-<span class="log-clean-time tnum">${esc(timeText)}</span>
-<span class="log-clean-label">${esc(labelText)}</span>
-<span class="log-clean-summary">${esc(group.summary)}</span>
-</div>
-${expandedHtml}
-</div>`
+    <div class="log-clean-main">
+      <span class="log-clean-time tnum">${esc(timeText)}</span>
+      <span class="log-clean-label">${esc(labelText)}</span>
+      <span class="log-clean-summary">${esc(group.summary)}</span>
+    </div>
+    ${expandedHtml}
+  </div>`
 }
 function renderLogGroupListHtml(logs = [], {
 limit = 50,
@@ -1780,36 +1790,36 @@ const lastPollText = S.info?.isTrial
 ? (lastPollLog ? `种子记录 ${fmtShortTime(lastPollLog.at)}` : '试运行未轮询')
 : (lastPollLog ? relativeGapText(lastPollLog.at) : '暂无轮询')
 return `
-<div class="row" style="justify-content:space-between;margin-bottom:8px">
-<div class="row" style="gap:6px">
-<strong>运行总控</strong>
-<span class="pill ${S.status.connected ? 'is-ok' : 'is-budget-warn'}">${S.status.connected ? '● 已登录' : '○ 未登录'}</span>
-${S.info?.isTrial ? '<span class="pill is-locked">试运行隔离</span>' : ''}
-</div>
-<span class="muted tnum">最近轮询：${esc(lastPollText)}</span>
-</div>
-<div class="g-list" style="border:1px solid var(--border);border-radius:10px;background:var(--panel-2);margin-bottom:10px">
-<div class="g-row">
-<span>自动回复总开关</span>
-<span class="spacer"></span>
-<span class="muted">${auto.autoReply ? '已开启' : '已关闭'}</span>
-<button class="switch safe ${auto.autoReply ? 'on' : ''}" data-act="toggle-auto" title="切换自动回复" ${auto.paused ? 'disabled' : ''}></button>
-</div>
-<div class="g-row">
-<span>默认回复模式</span>
-${modeLocked ? `<span class="pill is-locked">🔒 ${b.budgetLevel >= 80 ? '预算强制经济' : '总停锁定'}</span>` : ''}
-<span class="spacer"></span>
-<div class="seg">
-<button class="seg-btn ${defaultMode === 'economy' ? 'active' : ''}" data-act="set-global-mode" data-args='{"mode":"economy"}'>经济</button>
-<button class="seg-btn ${defaultMode === 'full' ? 'active' : ''}" data-act="set-global-mode" data-args='{"mode":"full"}' ${modeLocked ? 'disabled' : ''}>全面</button>
-</div>
-</div>
-</div>
-<div class="row">
-<button class="btn small ${auto.paused ? 'primary' : 'danger'}" data-act="toggle-pause-global">${auto.paused ? '▶ 恢复运行' : '⏸ 紧急总停'}</button>
-<button class="btn small" data-act="open-login">打开抖音窗口</button>
-<button class="btn small" data-act="sync-contacts">同步联系人</button>
-</div>`
+    <div class="row" style="justify-content:space-between;margin-bottom:8px">
+      <div class="row" style="gap:6px">
+        <strong>运行总控</strong>
+        <span class="pill ${S.status.connected ? 'is-ok' : 'is-budget-warn'}">${S.status.connected ? '● 已登录' : '○ 未登录'}</span>
+        ${S.info?.isTrial ? '<span class="pill is-locked">试运行隔离</span>' : ''}
+      </div>
+      <span class="muted tnum">最近轮询：${esc(lastPollText)}</span>
+    </div>
+    <div class="g-list" style="border:1px solid var(--border);border-radius:10px;background:var(--panel-2);margin-bottom:10px">
+      <div class="g-row">
+        <span>自动回复总开关</span>
+        <span class="spacer"></span>
+        <span class="muted">${auto.autoReply ? '已开启' : '已关闭'}</span>
+        <button class="switch safe ${auto.autoReply ? 'on' : ''}" data-act="toggle-auto" title="切换自动回复" ${auto.paused ? 'disabled' : ''}></button>
+      </div>
+      <div class="g-row">
+        <span>默认回复模式</span>
+        ${modeLocked ? `<span class="pill is-locked">🔒 ${b.budgetLevel >= 80 ? '预算强制经济' : '总停锁定'}</span>` : ''}
+        <span class="spacer"></span>
+        <div class="seg">
+          <button class="seg-btn ${defaultMode === 'economy' ? 'active' : ''}" data-act="set-global-mode" data-args='{"mode":"economy"}'>经济</button>
+          <button class="seg-btn ${defaultMode === 'full' ? 'active' : ''}" data-act="set-global-mode" data-args='{"mode":"full"}' ${modeLocked ? 'disabled' : ''}>全面</button>
+        </div>
+      </div>
+    </div>
+    <div class="row">
+      <button class="btn small ${auto.paused ? 'primary' : 'danger'}" data-act="toggle-pause-global">${auto.paused ? '▶ 恢复运行' : '⏸ 紧急总停'}</button>
+      <button class="btn small" data-act="open-login">打开抖音窗口</button>
+      <button class="btn small" data-act="sync-contacts">同步联系人</button>
+    </div>`
 }
 function ovBudgetCardHtml() {
 const b = computeBudgetSnapshot(S.data)
@@ -1824,54 +1834,54 @@ const yLimit = ys ? Number(ys.dailyLimit || b.dailyLimit) : b.dailyLimit
 const yHitCap = ys ? Boolean(ys.hitCap) : Boolean(S.data.settings?.yesterdayHitCap)
 const bd = b.moduleBreakdown || { items: [], hasRecords: false }
 return `
-<div class="row" style="justify-content:space-between;margin-bottom:8px">
-<strong>今日双闸预算</strong>
-<span class="pill ${moneyCls || 'is-ok'} tnum">${b.budgetLevel >= 100 ? '■ 100%触顶' : b.budgetLevel >= 80 ? '▲ 80%预警' : '● 水位正常'}</span>
-</div>
-<div style="margin-bottom:8px">
-<div class="row" style="justify-content:space-between">
-<span class="muted">今日费用（日线 $${b.dailyBudgetUsd.toFixed(2)}）</span>
-<span class="tnum" style="font-weight:600">$${b.spentUsd.toFixed(2)} / $${b.dailyBudgetUsd.toFixed(2)} · ${b.moneyPct}%</span>
-</div>
-<div class="meter-track">
-<div class="meter-fill ${moneyCls}" style="width:${b.moneyPct}%"></div>
-<div class="meter-tick" style="left:80%" title="80% 预警强制经济"></div>
-<div class="meter-tick" style="left:100%" title="100% 触顶降格 M4"></div>
-</div>
-<div class="row" style="justify-content:space-between">
-<span class="muted">本月累计（月总额硬墙 $${b.monthlyBudgetUsd.toFixed(0)}）</span>
-<span class="tnum ${b.monthlyHit ? 'err' : 'muted'}">$${b.monthUsd.toFixed(2)} / $${b.monthlyBudgetUsd.toFixed(0)}${b.monthlyHit ? ' · 已达月硬墙' : ''}</span>
-</div>
-</div>
-<div class="g-list" style="border:1px solid var(--border);border-radius:10px;background:var(--panel-2);margin-bottom:8px">
-<div class="g-row compact">
-<span>被动回复条数</span>
-<span class="spacer"></span>
-${b.todayReplies >= b.dailyLimit ? '<span class="pill is-budget-halt">已触顶·仅留草稿</span>' : (b.passiveWarn80 ? '<span class="pill is-budget-warn">80%预警</span>' : '')}
-<span class="pill ${countCls} tnum">${b.todayReplies} / ${b.dailyLimit}</span>
-</div>
-<div class="g-row compact">
-<span>主动搭话额度</span>
-<span class="spacer"></span>
-${b.proactiveToday >= b.proactiveMax ? '<span class="pill is-budget-warn">今日已满</span>' : ''}
-<span class="pill ${proCls} tnum">${b.proactiveToday} / ${b.proactiveMax}</span>
-</div>
-</div>
-<div class="g-list" style="border:1px solid var(--border);border-radius:10px;background:var(--panel-2);margin-bottom:8px">
-<div class="g-row compact">
-<span class="muted" style="font-weight:600">今日分模块费用拆解</span>
-<span class="spacer"></span>
-<span class="muted">${bd.hasRecords ? `共 ${bd.totalCalls} 次` : '暂无记录'}</span>
-</div>
-<div class="module-breakdown-grid">
-${bd.items.map((item) => `
-<div class="mb-cell">
-<span class="muted">${esc(item.label)}</span>
-<span class="tnum" style="font-weight:600">${bd.hasRecords ? `$${item.usd.toFixed(4)}` : '$0.00'}</span>
-</div>`).join('')}
-</div>
-</div>
-<div class="muted tnum" id="ov-yesterday-line">昨日 $${yUsd.toFixed(2)}/$${yBudget.toFixed(2)} · 回复 ${yReplies}/${yLimit}${yHitCap ? '（曾触顶）' : ''}</div>`
+    <div class="row" style="justify-content:space-between;margin-bottom:8px">
+      <strong>今日双闸预算</strong>
+      <span class="pill ${moneyCls || 'is-ok'} tnum">${b.budgetLevel >= 100 ? '■ 100%触顶' : b.budgetLevel >= 80 ? '▲ 80%预警' : '● 水位正常'}</span>
+    </div>
+    <div style="margin-bottom:8px">
+      <div class="row" style="justify-content:space-between">
+        <span class="muted">今日费用（日线 $${b.dailyBudgetUsd.toFixed(2)}）</span>
+        <span class="tnum" style="font-weight:600">$${b.spentUsd.toFixed(2)} / $${b.dailyBudgetUsd.toFixed(2)} · ${b.moneyPct}%</span>
+      </div>
+      <div class="meter-track">
+        <div class="meter-fill ${moneyCls}" style="width:${b.moneyPct}%"></div>
+        <div class="meter-tick" style="left:80%" title="80% 预警强制经济"></div>
+        <div class="meter-tick" style="left:100%" title="100% 触顶降格 M4"></div>
+      </div>
+      <div class="row" style="justify-content:space-between">
+        <span class="muted">本月累计（月总额硬墙 $${b.monthlyBudgetUsd.toFixed(0)}）</span>
+        <span class="tnum ${b.monthlyHit ? 'err' : 'muted'}">$${b.monthUsd.toFixed(2)} / $${b.monthlyBudgetUsd.toFixed(0)}${b.monthlyHit ? ' · 已达月硬墙' : ''}</span>
+      </div>
+    </div>
+    <div class="g-list" style="border:1px solid var(--border);border-radius:10px;background:var(--panel-2);margin-bottom:8px">
+      <div class="g-row compact">
+        <span>被动回复条数</span>
+        <span class="spacer"></span>
+        ${b.todayReplies >= b.dailyLimit ? '<span class="pill is-budget-halt">已触顶·仅留草稿</span>' : (b.passiveWarn80 ? '<span class="pill is-budget-warn">80%预警</span>' : '')}
+        <span class="pill ${countCls} tnum">${b.todayReplies} / ${b.dailyLimit}</span>
+      </div>
+      <div class="g-row compact">
+        <span>主动搭话额度</span>
+        <span class="spacer"></span>
+        ${b.proactiveToday >= b.proactiveMax ? '<span class="pill is-budget-warn">今日已满</span>' : ''}
+        <span class="pill ${proCls} tnum">${b.proactiveToday} / ${b.proactiveMax}</span>
+      </div>
+    </div>
+    <div class="g-list" style="border:1px solid var(--border);border-radius:10px;background:var(--panel-2);margin-bottom:8px">
+      <div class="g-row compact">
+        <span class="muted" style="font-weight:600">今日分模块费用拆解</span>
+        <span class="spacer"></span>
+        <span class="muted">${bd.hasRecords ? `共 ${bd.totalCalls} 次` : '暂无记录'}</span>
+      </div>
+      <div class="module-breakdown-grid">
+        ${bd.items.map((item) => `
+          <div class="mb-cell">
+            <span class="muted">${esc(item.label)}</span>
+            <span class="tnum" style="font-weight:600">${bd.hasRecords ? `$${item.usd.toFixed(4)}` : '$0.00'}</span>
+          </div>`).join('')}
+      </div>
+    </div>
+    <div class="muted tnum" id="ov-yesterday-line">昨日 $${yUsd.toFixed(2)}/$${yBudget.toFixed(2)} · 回复 ${yReplies}/${yLimit}${yHitCap ? '（曾触顶）' : ''}</div>`
 }
 function ovTodosHtml() {
 const tripped = getTrippedContacts(S.data)
@@ -1882,38 +1892,38 @@ const proactiveEnabled = Boolean(S.data.settings?.proactive?.enabled)
 const proactiveLocked = Boolean(S.data.settings?.proactiveLocked || S.data.proactiveEngine?.locked)
 const hasAny = tripped.length || suggestions.length || draftInfo.total || proactiveLocked
 return `
-<div class="row" style="justify-content:space-between;margin-bottom:8px">
-<strong>待办与异常处置</strong>
-${hasAny
+    <div class="row" style="justify-content:space-between;margin-bottom:8px">
+      <strong>待办与异常处置</strong>
+      ${hasAny
 ? `<span class="pill is-budget-warn tnum">待处理 ${tripped.length + suggestions.length + draftInfo.total + (proactiveLocked ? 1 : 0)} 项</span>`
 : `<span class="pill is-ok">✓ 今日无异常拦截，也无待确认草稿</span>`}
-</div>
-<div class="todo-grid">
-<div class="todo-tile ${tripped.length ? 'is-tripped' : ''}">
-<span class="muted">熔断待接管</span>
-<span class="todo-num">${tripped.length}</span>
-${tripped.length
+    </div>
+    <div class="todo-grid">
+      <div class="todo-tile ${tripped.length ? 'is-tripped' : ''}">
+        <span class="muted">熔断待接管</span>
+        <span class="todo-num">${tripped.length}</span>
+        ${tripped.length
 ? tripped.slice(0, 2).map((c) => `<button class="btn small danger" data-act="jump-contact" data-args='${esc(JSON.stringify({ name: c.name }))}'>接管 ${esc(c.name)}</button>`).join('')
 : '<span class="muted">暂无熔断联系人</span>'}
-</div>
-<div class="todo-tile ${suggestions.length ? 'is-budget-warn' : ''}">
-<span class="muted">档位待确认</span>
-<span class="todo-num">${suggestions.length}</span>
-${suggestions.length
+      </div>
+      <div class="todo-tile ${suggestions.length ? 'is-budget-warn' : ''}">
+        <span class="muted">档位待确认</span>
+        <span class="todo-num">${suggestions.length}</span>
+        ${suggestions.length
 ? `<button class="btn small" data-act="jump-contact" data-args='${esc(JSON.stringify({ name: suggestions[0].name }))}'>去确认 ${esc(suggestions[0].name)}</button>`
 : '<span class="muted">暂无升降档建议</span>'}
-</div>
-<div class="todo-tile ${proactiveLocked ? 'is-budget-warn' : ''}">
-<span class="muted">搭话通道状态</span>
-<span class="todo-num" style="font-size:14px">${proactiveLocked ? '🔒 已锁死' : (proactiveEnabled ? '已开启' : '未启用')}</span>
-<button class="btn small" data-act="nav" data-args='{"section":"drafts","tab":"proactive"}'>查看搭话</button>
-</div>
-<div class="todo-tile">
-<span class="muted">待处理草稿</span>
-<span class="todo-num">${draftInfo.total}</span>
-<button class="btn small ${draftInfo.total ? 'primary' : ''}" data-act="nav" data-args='{"section":"drafts"}'>去处理（${draftInfo.replyCount}回/${draftInfo.proactiveCount}搭）</button>
-</div>
-</div>`
+      </div>
+      <div class="todo-tile ${proactiveLocked ? 'is-budget-warn' : ''}">
+        <span class="muted">搭话通道状态</span>
+        <span class="todo-num" style="font-size:14px">${proactiveLocked ? '🔒 已锁死' : (proactiveEnabled ? '已开启' : '未启用')}</span>
+        <button class="btn small" data-act="nav" data-args='{"section":"drafts","tab":"proactive"}'>查看搭话</button>
+      </div>
+      <div class="todo-tile">
+        <span class="muted">待处理草稿</span>
+        <span class="todo-num">${draftInfo.total}</span>
+        <button class="btn small ${draftInfo.total ? 'primary' : ''}" data-act="nav" data-args='{"section":"drafts"}'>去处理（${draftInfo.replyCount}回/${draftInfo.proactiveCount}搭）</button>
+      </div>
+    </div>`
 }
 function ovScheduleCardHtml() {
 const providers = S.data.providers || []
@@ -1926,33 +1936,33 @@ if (p.lastTestOk === false) return '<span class="pill is-budget-halt">■ 失败
 return '<span class="pill is-locked">○ 未测</span>'
 }
 return `
-<div class="row" style="justify-content:space-between;margin-bottom:8px">
-<strong>模型健康</strong>
-<button class="btn small" data-act="nav" data-args='{"section":"settings"}'>模型设置</button>
-</div>
-<div class="g-list" style="border:1px solid var(--border);border-radius:10px;background:var(--panel-2)">
-<div class="g-row compact">
-<span class="muted">主模型</span>
-<span>${primary ? `${esc(primary.name)} (${esc(primary.model)})` : '未配置'}</span>
-<span class="spacer"></span>
-${statusTag(primary)}
-</div>
-<div class="g-row compact">
-<span class="muted">备模型</span>
-<span>${backup ? `${esc(backup.name)} (${esc(backup.model)})` : '未配置'}</span>
-<span class="spacer"></span>
-${statusTag(backup)}
-</div>
-</div>`
+    <div class="row" style="justify-content:space-between;margin-bottom:8px">
+      <strong>模型健康</strong>
+      <button class="btn small" data-act="nav" data-args='{"section":"settings"}'>模型设置</button>
+    </div>
+    <div class="g-list" style="border:1px solid var(--border);border-radius:10px;background:var(--panel-2)">
+      <div class="g-row compact">
+        <span class="muted">主模型</span>
+        <span>${primary ? `${esc(primary.name)} (${esc(primary.model)})` : '未配置'}</span>
+        <span class="spacer"></span>
+        ${statusTag(primary)}
+      </div>
+      <div class="g-row compact">
+        <span class="muted">备模型</span>
+        <span>${backup ? `${esc(backup.name)} (${esc(backup.model)})` : '未配置'}</span>
+        <span class="spacer"></span>
+        ${statusTag(backup)}
+      </div>
+    </div>`
 }
 function ovFeedHtml() {
 const logs = S.data.logs || []
 return `
-<div class="row" style="justify-content:space-between;margin-bottom:6px">
-<strong>最近动态</strong>
-<button class="btn small" data-act="nav" data-args='{"section":"logs"}'>查看全部运行记录 →</button>
-</div>
-${renderLogGroupListHtml(logs, {
+    <div class="row" style="justify-content:space-between;margin-bottom:6px">
+      <strong>最近动态</strong>
+      <button class="btn small" data-act="nav" data-args='{"section":"logs"}'>查看全部运行记录 →</button>
+    </div>
+    ${renderLogGroupListHtml(logs, {
 limit: 5,
 emptyText: '暂无最近动态',
 showLoadMore: false,
@@ -1962,15 +1972,15 @@ boxed: true,
 }
 function overviewView() {
 return `
-<div class="ov-grid">
-<div class="panel" id="ov-health-card">${ovHealthCardHtml()}</div>
-<div class="panel" id="ov-budget-card">${ovBudgetCardHtml()}</div>
-</div>
-<div class="panel" id="ov-todos">${ovTodosHtml()}</div>
-<div class="ov-grid">
-<div class="panel" id="ov-schedule-card">${ovScheduleCardHtml()}</div>
-<div class="panel" id="ov-feed">${ovFeedHtml()}</div>
-</div>`
+    <div class="ov-grid">
+      <div class="panel" id="ov-health-card">${ovHealthCardHtml()}</div>
+      <div class="panel" id="ov-budget-card">${ovBudgetCardHtml()}</div>
+    </div>
+    <div class="panel" id="ov-todos">${ovTodosHtml()}</div>
+    <div class="ov-grid">
+      <div class="panel" id="ov-schedule-card">${ovScheduleCardHtml()}</div>
+      <div class="panel" id="ov-feed">${ovFeedHtml()}</div>
+    </div>`
 }
 
 function contactListItems() {
@@ -1986,18 +1996,18 @@ const tier = TIER_LABELS[mem?.relationship_tier || 'stranger'] || '路人'
 const cd = HookHelpers.isContactInProactiveCooldown(cooldowns, contact.name, Date.now())
 const unread = contact.unread ? '<span class="ci-unread">未读</span>' : ''
 return `<button class="contact-item${active}" data-act="select-contact" data-args='${esc(JSON.stringify({ name: contact.name }))}'>
-<span class="ci-top">
-<span class="ci-name">${esc(contact.name)}</span>
-<span class="ci-tags">
-${tripped ? '<span class="pill is-tripped" style="padding:0 5px;font-size:10px">熔断</span>' : ''}
-${disabled && !tripped ? '<span class="pill is-locked" style="padding:0 5px;font-size:10px">AI关</span>' : ''}
-${cd.active ? '<span class="pill" style="padding:0 5px;font-size:10px" title="搭话 7 天冷却中">❄</span>' : ''}
-<span class="pill" style="padding:0 5px;font-size:10px">${esc(tier)}</span>
-${unread}
-</span>
-</span>
-<span class="ci-preview">${esc(contact.preview || '')}</span>
-</button>`
+      <span class="ci-top">
+        <span class="ci-name">${esc(contact.name)}</span>
+        <span class="ci-tags">
+          ${tripped ? '<span class="pill is-tripped" style="padding:0 5px;font-size:10px">熔断</span>' : ''}
+          ${disabled && !tripped ? '<span class="pill is-locked" style="padding:0 5px;font-size:10px">AI关</span>' : ''}
+          ${cd.active ? '<span class="pill" style="padding:0 5px;font-size:10px" title="搭话 7 天冷却中">❄</span>' : ''}
+          <span class="pill" style="padding:0 5px;font-size:10px">${esc(tier)}</span>
+          ${unread}
+        </span>
+      </span>
+      <span class="ci-preview">${esc(contact.preview || '')}</span>
+    </button>`
 }).join('')
 }
 function chatHeaderStatusHtml(contact) {
@@ -2019,21 +2029,21 @@ const isOverlay = bp.drawerMode === 'overlay'
 const drawerOpen = isOverlay ? S.overlayDrawerOpen : S.drawerOpen
 const drawerBtnText = isOverlay ? (drawerOpen ? '收起记忆' : '记忆') : (drawerOpen ? '隐藏记忆' : '记忆抽屉')
 return `
-<div class="row" style="justify-content:space-between">
-<div class="row" style="gap:6px">
-<strong style="font-size:15px">${esc(contact.name)}</strong>
-<span class="pill">${esc(tier)}</span>
-<span class="pill">${esc(emo)}</span>
-<span class="pill ${modeCap.toneClass}">${esc(modeCap.text)}</span>
-${tripped ? '<span class="pill is-tripped">▲ 熔断中</span>' : ''}
-</div>
-<div class="row" style="gap:5px">
-<button class="btn small ${aiOff ? '' : 'primary'}" data-act="toggle-contact-ai" data-args='${esc(JSON.stringify({ name: contact.name }))}'>${aiOff ? '允许AI' : '禁AI'}</button>
-<button class="btn small ${blacked ? 'danger' : ''}" data-act="toggle-contact-black" data-args='${esc(JSON.stringify({ name: contact.name }))}'>${blacked ? '移出黑名单' : '拉黑'}</button>
-<button class="btn small" data-act="toggle-profile-edit">${S.profileEditing ? '收起资料' : '资料设置'}</button>
-<button class="btn small" data-act="toggle-drawer">${drawerBtnText}</button>
-</div>
-</div>`
+    <div class="row" style="justify-content:space-between">
+      <div class="row" style="gap:6px">
+        <strong style="font-size:15px">${esc(contact.name)}</strong>
+        <span class="pill">${esc(tier)}</span>
+        <span class="pill">${esc(emo)}</span>
+        <span class="pill ${modeCap.toneClass}">${esc(modeCap.text)}</span>
+        ${tripped ? '<span class="pill is-tripped">▲ 熔断中</span>' : ''}
+      </div>
+      <div class="row" style="gap:5px">
+        <button class="btn small ${aiOff ? '' : 'primary'}" data-act="toggle-contact-ai" data-args='${esc(JSON.stringify({ name: contact.name }))}'>${aiOff ? '允许AI' : '禁AI'}</button>
+        <button class="btn small ${blacked ? 'danger' : ''}" data-act="toggle-contact-black" data-args='${esc(JSON.stringify({ name: contact.name }))}'>${blacked ? '移出黑名单' : '拉黑'}</button>
+        <button class="btn small" data-act="toggle-profile-edit">${S.profileEditing ? '收起资料' : '资料设置'}</button>
+        <button class="btn small" data-act="toggle-drawer">${drawerBtnText}</button>
+      </div>
+    </div>`
 }
 function chatStreamHtml(contact) {
 if (!contact) return ''
@@ -2047,7 +2057,7 @@ globalDefault: S.data.settings?.defaultReplyMode || 'economy',
 }).mode === 'full' ? '全面' : '经济'
 if (!msgs.length) return '<div class="chat-stream"><div class="muted" style="text-align:center;padding:12px">暂无学习到的历史消息，可点击右侧或上方手动发送</div></div>'
 return `<div class="chat-stream">
-${msgs.map((m) => {
+    ${msgs.map((m) => {
 const isMe = m.role === 'me'
 const modeText = m.effectiveMode === 'full' ? '全面' : m.effectiveMode === 'economy' ? '经济' : defaultModeLabel
 const tierText = m.mediaTier ? ` · ${esc(m.mediaTier)}` : ''
@@ -2055,40 +2065,40 @@ const sourceText = m.modeSource === 'contact' ? ' · 联系人' : (m.modeSource 
 const moodText = m.mood === 'low' ? ' · mood:low' : ''
 const trace = isMe ? `${m.model ? esc(m.model) : '我方'} · ${esc(modeText)}${tierText}${sourceText}${moodText}` : ''
 return `<div class="msg-bubble ${isMe ? 'out' : 'in'}">
-<div>${esc(m.text || '')}</div>
-${(m.at || trace) ? `<div class="msg-meta tnum">${trace ? `${trace} · ` : ''}${fmtShortTime(m.at)}</div>` : ''}
-</div>`
+        <div>${esc(m.text || '')}</div>
+        ${(m.at || trace) ? `<div class="msg-meta tnum">${trace ? `${trace} · ` : ''}${fmtShortTime(m.at)}</div>` : ''}
+      </div>`
 }).join('')}
-</div>`
+  </div>`
 }
 function contactProfilePanelHtml(contact) {
 if (!contact || !S.profileEditing) return ''
 const profile = contact.profile || {}
 return `
-<div class="panel">
-<div class="row" style="justify-content:space-between;margin-bottom:8px">
-<strong style="font-size:13px">联系人资料 · ${esc(contact.name)}</strong>
-<div class="row" style="gap:5px">
-<button class="btn small" data-act="learn-contact" data-args='${esc(JSON.stringify({ name: contact.name }))}'>学习聊天记录</button>
-<button class="btn small danger" data-act="clear-learning" data-args='${esc(JSON.stringify({ name: contact.name }))}'>清除学习数据</button>
-</div>
-</div>
-<div class="grid2">
-<div class="field"><label>关系</label><input data-cf="relationship" value="${esc(profile.relationship || '')}" placeholder="如：大学同学" /></div>
-<div class="field"><label>平时称呼</label><input data-cf="call" value="${esc(profile.call || '')}" placeholder="如：老王" /></div>
-<div class="field"><label>性格与喜好</label><input data-cf="personality" value="${esc(profile.personality || '')}" placeholder="帮 AI 了解对方" /></div>
-<div class="field"><label>语气风格</label><input data-cf="tone" value="${esc(profile.tone || '')}" placeholder="留空自动跟随语境" /></div>
-<div class="field"><label>不能碰的话题</label><input data-cf="boundary" value="${esc(profile.boundary || '')}" /></div>
-<div class="field"><label>回复间隔</label><select data-cf="frequency">
-${[['instant', '立即'], ['30s', '30 秒'], ['60s', '1 分钟'], ['300s', '5 分钟'], ['3600s', '1 小时']].map(([v, t]) => `<option value="${v}" ${(profile.frequency || 'instant') === v ? 'selected' : ''}>${t}</option>`).join('')}
-</select></div>
-<div class="field" style="grid-column:1/-1"><label>备注（回复时的额外注意事项）</label><input data-cf="notes" value="${esc(profile.notes || '')}" /></div>
-<div class="field" style="grid-column:1/-1"><label>本人说话样例（每行一条，优先级最高）</label><textarea data-cf="examples">${esc((profile.examples || []).join('\n'))}</textarea></div>
-</div>
-<div class="row" style="margin-top:8px">
-<button class="btn primary small" data-act="save-profile">保存资料</button>
-</div>
-</div>`
+    <div class="panel">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px">
+        <strong style="font-size:13px">联系人资料 · ${esc(contact.name)}</strong>
+        <div class="row" style="gap:5px">
+          <button class="btn small" data-act="learn-contact" data-args='${esc(JSON.stringify({ name: contact.name }))}'>学习聊天记录</button>
+          <button class="btn small danger" data-act="clear-learning" data-args='${esc(JSON.stringify({ name: contact.name }))}'>清除学习数据</button>
+        </div>
+      </div>
+      <div class="grid2">
+        <div class="field"><label>关系</label><input data-cf="relationship" value="${esc(profile.relationship || '')}" placeholder="如：大学同学" /></div>
+        <div class="field"><label>平时称呼</label><input data-cf="call" value="${esc(profile.call || '')}" placeholder="如：老王" /></div>
+        <div class="field"><label>性格与喜好</label><input data-cf="personality" value="${esc(profile.personality || '')}" placeholder="帮 AI 了解对方" /></div>
+        <div class="field"><label>语气风格</label><input data-cf="tone" value="${esc(profile.tone || '')}" placeholder="留空自动跟随语境" /></div>
+        <div class="field"><label>不能碰的话题</label><input data-cf="boundary" value="${esc(profile.boundary || '')}" /></div>
+        <div class="field"><label>回复间隔</label><select data-cf="frequency">
+          ${[['instant', '立即'], ['30s', '30 秒'], ['60s', '1 分钟'], ['300s', '5 分钟'], ['3600s', '1 小时']].map(([v, t]) => `<option value="${v}" ${(profile.frequency || 'instant') === v ? 'selected' : ''}>${t}</option>`).join('')}
+        </select></div>
+        <div class="field" style="grid-column:1/-1"><label>备注（回复时的额外注意事项）</label><input data-cf="notes" value="${esc(profile.notes || '')}" /></div>
+        <div class="field" style="grid-column:1/-1"><label>本人说话样例（每行一条，优先级最高）</label><textarea data-cf="examples">${esc((profile.examples || []).join('\n'))}</textarea></div>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button class="btn primary small" data-act="save-profile">保存资料</button>
+      </div>
+    </div>`
 }
 function chatComposerStatusHtml(contact) {
 if (!contact) return ''
@@ -2134,29 +2144,29 @@ const manualVal = S.selected && Object.prototype.hasOwnProperty.call(S.manualDra
 ? S.manualDrafts[S.selected]
 : ''
 return `<div class="chat-split">
-<div class="contact-list">
-<div style="padding:8px 10px;border-bottom:1px solid var(--border)">
-<div class="field"><input id="contact-search" placeholder="搜索联系人" value="${esc(S.contactSearch)}" /></div>
-</div>
-<div class="list-scroll" id="contact-list-scroll">${contactListItems()}</div>
-</div>
-<div class="chat-center">
-${contact ? `
-<div class="panel" id="chat-header-status" style="margin-bottom:0">${chatHeaderStatusHtml(contact)}</div>
-${chatStreamHtml(contact)}
-${contactProfilePanelHtml(contact)}
-<div class="panel" style="margin-bottom:0">
-<div id="chat-composer-status">${chatComposerStatusHtml(contact)}</div>
-<div class="field"><textarea id="manual-text" placeholder="输入要发送的内容（切换或刷新不丢草稿）">${esc(manualVal)}</textarea></div>
-<div class="row" style="margin-top:8px">
-<button class="btn primary" id="chat-send-btn" data-act="manual-send" ${sendDisabled ? 'disabled' : ''}>发送</button>
-<button class="btn" id="chat-ai-draft-btn" data-act="ai-draft" ${draftDisabled ? 'disabled' : ''}>AI 拟回复</button>
-<span class="muted" id="manual-hint">${contact.preview ? `对方最近：${esc(String(contact.preview).slice(0, 36))}` : ''}</span>
-</div>
-</div>` : '<div class="panel"><div class="empty">从左侧选择一个联系人</div></div>'}
-</div>
-${contact ? memoryDrawerHtml(contact) : ''}
-</div>`
+    <div class="contact-list">
+      <div style="padding:8px 10px;border-bottom:1px solid var(--border)">
+        <div class="field"><input id="contact-search" placeholder="搜索联系人" value="${esc(S.contactSearch)}" /></div>
+      </div>
+      <div class="list-scroll" id="contact-list-scroll">${contactListItems()}</div>
+    </div>
+    <div class="chat-center">
+      ${contact ? `
+        <div class="panel" id="chat-header-status" style="margin-bottom:0">${chatHeaderStatusHtml(contact)}</div>
+        ${chatStreamHtml(contact)}
+        ${contactProfilePanelHtml(contact)}
+        <div class="panel" style="margin-bottom:0">
+          <div id="chat-composer-status">${chatComposerStatusHtml(contact)}</div>
+          <div class="field"><textarea id="manual-text" placeholder="输入要发送的内容（切换或刷新不丢草稿）">${esc(manualVal)}</textarea></div>
+          <div class="row" style="margin-top:8px">
+            <button class="btn primary" id="chat-send-btn" data-act="manual-send" ${sendDisabled ? 'disabled' : ''}>发送</button>
+            <button class="btn" id="chat-ai-draft-btn" data-act="ai-draft" ${draftDisabled ? 'disabled' : ''}>AI 拟回复</button>
+            <span class="muted" id="manual-hint">${contact.preview ? `对方最近：${esc(String(contact.preview).slice(0, 36))}` : ''}</span>
+          </div>
+        </div>` : '<div class="panel"><div class="empty">从左侧选择一个联系人</div></div>'}
+    </div>
+    ${contact ? memoryDrawerHtml(contact) : ''}
+  </div>`
 }
 
 function buildDraftCardHtml(d) {
@@ -2179,25 +2189,25 @@ const b = computeBudgetSnapshot(S.data)
 const turns = Number(mem?.tierSignals?.effectiveBidirectionalTurns || 0)
 const lastAt = mem?.tierSignals?.lastBidirectionalAt || ''
 return `
-<div class="card${isHighlighted ? ' is-highlight' : ''}" data-draft-id="${esc(d.id)}">
-<div class="card-head">
-<span class="pill draft-type-proactive">搭话参考 · 仅复制</span>
-<strong>${esc(d.name)}</strong>
-<span class="muted tnum">${fmtTime(d.at)}</span>
-${copied ? '<span class="pill is-locked">已复制·待发出</span>' : ''}
-<span class="spacer"></span>
-<button class="btn small primary" data-act="hook-copy" data-args='${esc(JSON.stringify({ id: d.id }))}'>${S.copiedDraftIds[d.id] === 'flash' ? '已复制 ✓' : '复制文案'}</button>
-<button class="btn small safe" data-act="hook-mark-used" data-args='${esc(JSON.stringify({ id: d.id, name: d.name }))}'>我已发出</button>
-<button class="btn small danger" data-act="hook-dismiss" data-args='${esc(JSON.stringify({ id: d.id, name: d.name, hookCategory: d.hookCategory || 'general', hookAnchor: d.hookAnchor || d.hookText || '', hookText: d.hookText || '' }))}'>忽略钩子</button>
-</div>
-<div class="muted" style="margin-bottom:4px">
-钩子来源：<strong>[${esc(d.hookCategory || '近期动态')}]</strong> ${esc(d.hookText || '无原话摘录')}
-</div>
-<div class="muted tnum" style="margin-bottom:6px">
-门控摘要：双向轮次 ${turns} · 距上次 ${relativeGapText(lastAt)} · ${cooldown.active ? '7天冷却中' : '冷却就绪'} · 今日额度 ${b.proactiveToday}/${b.proactiveMax}
-</div>
-<div class="field"><textarea data-draft-text="${esc(d.id)}" data-draft-kind="proactive">${esc(val)}</textarea></div>
-</div>`
+      <div class="card${isHighlighted ? ' is-highlight' : ''}" data-draft-id="${esc(d.id)}">
+        <div class="card-head">
+          <span class="pill draft-type-proactive">搭话参考 · 仅复制</span>
+          <strong>${esc(d.name)}</strong>
+          <span class="muted tnum">${fmtTime(d.at)}</span>
+          ${copied ? '<span class="pill is-locked">已复制·待发出</span>' : ''}
+          <span class="spacer"></span>
+          <button class="btn small primary" data-act="hook-copy" data-args='${esc(JSON.stringify({ id: d.id }))}'>${S.copiedDraftIds[d.id] === 'flash' ? '已复制 ✓' : '复制文案'}</button>
+          <button class="btn small safe" data-act="hook-mark-used" data-args='${esc(JSON.stringify({ id: d.id, name: d.name }))}'>我已发出</button>
+          <button class="btn small danger" data-act="hook-dismiss" data-args='${esc(JSON.stringify({ id: d.id, name: d.name, hookCategory: d.hookCategory || 'general', hookAnchor: d.hookAnchor || d.hookText || '', hookText: d.hookText || '' }))}'>忽略钩子</button>
+        </div>
+        <div class="muted" style="margin-bottom:4px">
+          钩子来源：<strong>[${esc(d.hookCategory || '近期动态')}]</strong> ${esc(d.hookText || '无原话摘录')}
+        </div>
+        <div class="muted tnum" style="margin-bottom:6px">
+          门控摘要：双向轮次 ${turns} · 距上次 ${relativeGapText(lastAt)} · ${cooldown.active ? '7天冷却中' : '冷却就绪'} · 今日额度 ${b.proactiveToday}/${b.proactiveMax}
+        </div>
+        <div class="field"><textarea data-draft-text="${esc(d.id)}" data-draft-kind="proactive">${esc(val)}</textarea></div>
+      </div>`
 }
 const sendBlockedByState = isFrozen || Boolean(snap.stateSet.global_safety_breaker) || Boolean(snap.stateSet.cost_budget_100) || Boolean(snap.stateSet.quota_passive_capped)
 const modeLabel = d.effectiveMode ? (d.effectiveMode === 'full' ? '全面' : '经济') : ''
@@ -2205,23 +2215,23 @@ const modeTierBadge = (modeLabel || d.mediaTier)
 ? `<span class="pill ${d.effectiveMode === 'full' ? 'is-mode-full' : 'is-mode-economy'}">${esc([modeLabel, d.mediaTier, d.mood === 'low' ? 'mood:low' : ''].filter(Boolean).join(' · '))}</span>`
 : (d.mood === 'low' ? '<span class="pill">mood:low</span>' : '')
 return `
-<div class="card${isHighlighted ? ' is-highlight' : ''}" data-draft-id="${esc(d.id)}">
-<div class="card-head">
-<span class="pill draft-type-reply">回复草稿 · 可直发</span>
-<strong>${esc(d.name)}</strong>
-<span class="muted tnum">${fmtTime(d.at)}</span>
-${d.model ? `<span class="pill">${esc(d.model)}</span>` : ''}
-${modeTierBadge}
-${isFrozen ? '<span class="pill is-tripped">▲ 熔断冻结</span>' : ''}
-${!isFrozen && snap.stateSet.cost_budget_100 ? '<span class="pill is-budget-halt">100%触顶禁发</span>' : ''}
-${!isFrozen && snap.stateSet.quota_passive_capped ? '<span class="pill is-budget-halt">日条数已满</span>' : ''}
-<span class="spacer"></span>
-<button class="btn small primary" data-act="draft-send" data-args='${esc(JSON.stringify({ id: d.id }))}' ${sendBlockedByState ? 'disabled' : ''}>发送</button>
-<button class="btn small danger" data-act="draft-discard" data-args='${esc(JSON.stringify({ id: d.id }))}'>丢弃</button>
-</div>
-${d.incoming ? `<div class="muted" style="margin-bottom:6px">对方来信：${esc(String(d.incoming).slice(0, 90))}</div>` : ''}
-<div class="field"><textarea data-draft-text="${esc(d.id)}" data-draft-kind="reply">${esc(val)}</textarea></div>
-</div>`
+    <div class="card${isHighlighted ? ' is-highlight' : ''}" data-draft-id="${esc(d.id)}">
+      <div class="card-head">
+        <span class="pill draft-type-reply">回复草稿 · 可直发</span>
+        <strong>${esc(d.name)}</strong>
+        <span class="muted tnum">${fmtTime(d.at)}</span>
+        ${d.model ? `<span class="pill">${esc(d.model)}</span>` : ''}
+        ${modeTierBadge}
+        ${isFrozen ? '<span class="pill is-tripped">▲ 熔断冻结</span>' : ''}
+        ${!isFrozen && snap.stateSet.cost_budget_100 ? '<span class="pill is-budget-halt">100%触顶禁发</span>' : ''}
+        ${!isFrozen && snap.stateSet.quota_passive_capped ? '<span class="pill is-budget-halt">日条数已满</span>' : ''}
+        <span class="spacer"></span>
+        <button class="btn small primary" data-act="draft-send" data-args='${esc(JSON.stringify({ id: d.id }))}' ${sendBlockedByState ? 'disabled' : ''}>发送</button>
+        <button class="btn small danger" data-act="draft-discard" data-args='${esc(JSON.stringify({ id: d.id }))}'>丢弃</button>
+      </div>
+      ${d.incoming ? `<div class="muted" style="margin-bottom:6px">对方来信：${esc(String(d.incoming).slice(0, 90))}</div>` : ''}
+      <div class="field"><textarea data-draft-text="${esc(d.id)}" data-draft-kind="reply">${esc(val)}</textarea></div>
+    </div>`
 }
 function getFilteredDrafts() {
 const all = S.data.pendingDrafts || []
@@ -2305,51 +2315,51 @@ const lockReason = S.data.settings?.proactiveLockReason || S.data.proactiveEngin
 const b = computeBudgetSnapshot(S.data)
 const capped = b.proactiveToday >= b.proactiveMax
 return `
-<div class="panel">
-<div class="row" style="justify-content:space-between">
-<div>
-<strong>主动搭话模块（第一期只提醒、永不自动发）</strong>
-<div class="muted tnum">默认关闭 · 复制后需人工发送 · 今日额度 ${b.proactiveToday}/${b.proactiveMax}${capped ? '（今日已满）' : ''} · 忽略 30 天抑制</div>
-</div>
-<div class="row">
-<span class="muted">${enabled ? '已启用' : '未启用'}</span>
-<button class="switch safe ${enabled ? 'on' : ''}" data-act="toggle-proactive-enabled"></button>
-</div>
-</div>
-${locked ? `
-<div class="mem-block" style="margin-top:8px;margin-bottom:0;background:var(--err-bg);border-color:var(--err-border)">
-<div class="row" style="justify-content:space-between">
-<span class="muted err">🔒 搭话模块已锁死${lockReason ? `（${esc(lockReason)}）` : ''}</span>
-<button class="btn small primary" data-act="unlock-proactive">确认并解除锁死</button>
-</div>
-</div>` : ''}
-</div>
-${!enabled ? `
-<div class="panel">
-<div class="row" style="justify-content:space-between">
-<div>
-<strong>主动搭话尚未启用</strong>
-<div class="muted">开启后仅在全面模式下生成参考草稿供你复制，绝不自动直发；下方仍保留历史待处理草稿。</div>
-</div>
-<button class="btn primary small" data-act="enable-proactive-now">立即启用</button>
-</div>
-</div>` : ''}`
+    <div class="panel">
+      <div class="row" style="justify-content:space-between">
+        <div>
+          <strong>主动搭话模块（第一期只提醒、永不自动发）</strong>
+          <div class="muted tnum">默认关闭 · 复制后需人工发送 · 今日额度 ${b.proactiveToday}/${b.proactiveMax}${capped ? '（今日已满）' : ''} · 忽略 30 天抑制</div>
+        </div>
+        <div class="row">
+          <span class="muted">${enabled ? '已启用' : '未启用'}</span>
+          <button class="switch safe ${enabled ? 'on' : ''}" data-act="toggle-proactive-enabled"></button>
+        </div>
+      </div>
+      ${locked ? `
+        <div class="mem-block" style="margin-top:8px;margin-bottom:0;background:var(--err-bg);border-color:var(--err-border)">
+          <div class="row" style="justify-content:space-between">
+            <span class="muted err">🔒 搭话模块已锁死${lockReason ? `（${esc(lockReason)}）` : ''}</span>
+            <button class="btn small primary" data-act="unlock-proactive">确认并解除锁死</button>
+          </div>
+        </div>` : ''}
+    </div>
+    ${!enabled ? `
+      <div class="panel">
+        <div class="row" style="justify-content:space-between">
+          <div>
+            <strong>主动搭话尚未启用</strong>
+            <div class="muted">开启后仅在全面模式下生成参考草稿供你复制，绝不自动直发；下方仍保留历史待处理草稿。</div>
+          </div>
+          <button class="btn primary small" data-act="enable-proactive-now">立即启用</button>
+        </div>
+      </div>` : ''}`
 }
 function draftsTabsHeaderHtml() {
 const info = UiHelpers.summarizeDraftBadge(S.data.pendingDrafts || [])
 return `
-<div class="seg">
-<button class="seg-btn ${S.draftsTab === 'all' ? 'active' : ''}" data-act="drafts-tab" data-args='{"tab":"all"}'>全部 (${info.total})</button>
-<button class="seg-btn ${S.draftsTab === 'reply' ? 'active' : ''}" data-act="drafts-tab" data-args='{"tab":"reply"}'>回复 (${info.replyCount})</button>
-<button class="seg-btn ${S.draftsTab === 'proactive' ? 'active' : ''}" data-act="drafts-tab" data-args='{"tab":"proactive"}'>搭话 (${info.proactiveCount})</button>
-</div>
-<span class="muted tnum">待发回复 ${info.replyCount} 条 · 待复制搭话 ${info.proactiveCount} 条</span>`
+    <div class="seg">
+      <button class="seg-btn ${S.draftsTab === 'all' ? 'active' : ''}" data-act="drafts-tab" data-args='{"tab":"all"}'>全部 (${info.total})</button>
+      <button class="seg-btn ${S.draftsTab === 'reply' ? 'active' : ''}" data-act="drafts-tab" data-args='{"tab":"reply"}'>回复 (${info.replyCount})</button>
+      <button class="seg-btn ${S.draftsTab === 'proactive' ? 'active' : ''}" data-act="drafts-tab" data-args='{"tab":"proactive"}'>搭话 (${info.proactiveCount})</button>
+    </div>
+    <span class="muted tnum">待发回复 ${info.replyCount} 条 · 待复制搭话 ${info.proactiveCount} 条</span>`
 }
 function draftsView() {
 return `
-<div class="row" id="drafts-tabs-header" style="justify-content:space-between;margin-bottom:10px">${draftsTabsHeaderHtml()}</div>
-<div id="drafts-proactive-shell">${draftsProactiveShellHtml()}</div>
-<div id="drafts-list">${draftsListHtml()}</div>`
+    <div class="row" id="drafts-tabs-header" style="justify-content:space-between;margin-bottom:10px">${draftsTabsHeaderHtml()}</div>
+    <div id="drafts-proactive-shell">${draftsProactiveShellHtml()}</div>
+    <div id="drafts-list">${draftsListHtml()}</div>`
 }
 
 function tasksSparkListHtml() {
@@ -2358,21 +2368,21 @@ if (!tasks.length) {
 return '<div class="empty" style="padding:16px">暂无续火花任务，可在下方添加联系人定时任务</div>'
 }
 return `<div class="g-list" style="border:1px solid var(--border);border-radius:10px;background:var(--panel-2)">
-${tasks.map((t) => {
+    ${tasks.map((t) => {
 const freqLabel = t.freq === 'everyOtherDay' ? '隔天' : '每天'
 const lastLabel = t.lastSentDate ? `上次 ${t.lastSentDate}` : '尚未发送'
 return `
-<div class="g-row" data-spark-task-id="${esc(t.id)}">
-<strong>${esc(t.name)}</strong>
-<span class="pill tnum">${esc(t.time || '09:00')}</span>
-<span class="pill">${freqLabel}</span>
-<span class="muted tnum">${esc(lastLabel)}</span>
-<span class="spacer"></span>
-<button class="switch ${t.enabled ? 'on' : ''}" role="switch" aria-checked="${t.enabled ? 'true' : 'false'}" title="${t.enabled ? '已启用，点击停用' : '已停用，点击启用'}" data-act="spark-task-toggle" data-args='${esc(JSON.stringify({ id: t.id }))}'></button>
-<button class="btn small danger" data-act="spark-task-delete" data-args='${esc(JSON.stringify({ id: t.id }))}'>删除</button>
-</div>`
+      <div class="g-row" data-spark-task-id="${esc(t.id)}">
+        <strong>${esc(t.name)}</strong>
+        <span class="pill tnum">${esc(t.time || '09:00')}</span>
+        <span class="pill">${freqLabel}</span>
+        <span class="muted tnum">${esc(lastLabel)}</span>
+        <span class="spacer"></span>
+        <button class="switch ${t.enabled ? 'on' : ''}" role="switch" aria-checked="${t.enabled ? 'true' : 'false'}" title="${t.enabled ? '已启用，点击停用' : '已停用，点击启用'}" data-act="spark-task-toggle" data-args='${esc(JSON.stringify({ id: t.id }))}'></button>
+        <button class="btn small danger" data-act="spark-task-delete" data-args='${esc(JSON.stringify({ id: t.id }))}'>删除</button>
+      </div>`
 }).join('')}
-</div>`
+  </div>`
 }
 function tasksSparkFormHtml() {
 const contacts = (S.data.contacts || []).filter((c) => c && String(c.name || '').trim())
@@ -2380,24 +2390,24 @@ const optionsHtml = contacts.length
 ? contacts.map((c) => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join('')
 : '<option value="">暂无联系人（请先同步）</option>'
 return `
-<div class="row" style="margin-top:10px;align-items:flex-end">
-<div class="field" style="flex:1;min-width:160px">
-<label for="spark-task-name">联系人</label>
-<select id="spark-task-name" ${contacts.length ? '' : 'disabled'}>${optionsHtml}</select>
-</div>
-<div class="field" style="width:120px">
-<label for="spark-task-time">发送时间</label>
-<input id="spark-task-time" type="time" value="09:00" />
-</div>
-<div class="field" style="width:110px">
-<label for="spark-task-freq">频率</label>
-<select id="spark-task-freq">
-<option value="daily">每天</option>
-<option value="everyOtherDay">隔天</option>
-</select>
-</div>
-<button id="spark-task-add-btn" class="btn primary" data-act="spark-task-add" ${contacts.length ? '' : 'disabled'}>添加</button>
-</div>`
+    <div class="row" style="margin-top:10px;align-items:flex-end">
+      <div class="field" style="flex:1;min-width:160px">
+        <label for="spark-task-name">联系人</label>
+        <select id="spark-task-name" ${contacts.length ? '' : 'disabled'}>${optionsHtml}</select>
+      </div>
+      <div class="field" style="width:120px">
+        <label for="spark-task-time">发送时间</label>
+        <input id="spark-task-time" type="time" value="09:00" />
+      </div>
+      <div class="field" style="width:110px">
+        <label for="spark-task-freq">频率</label>
+        <select id="spark-task-freq">
+          <option value="daily">每天</option>
+          <option value="everyOtherDay">隔天</option>
+        </select>
+      </div>
+      <button id="spark-task-add-btn" class="btn primary" data-act="spark-task-add" ${contacts.length ? '' : 'disabled'}>添加</button>
+    </div>`
 }
 function tasksQueueLogsHtml() {
 const logs = (S.data.logs || []).filter((l) => /spark|auto_skip|auto_recheck|proactive/.test(l.type || ''))
@@ -2413,29 +2423,29 @@ function tasksView() {
 const pro = S.data.settings?.proactive || {}
 const b = computeBudgetSnapshot(S.data)
 return `
-<div class="panel">
-<div class="row" style="justify-content:space-between;margin-bottom:8px">
-<div>
-<h3 style="margin-bottom:2px">续火花任务</h3>
-<div class="muted">按设定时间自动给指定联系人发 1 条短消息续火花；当天已有往来、熔断或禁 AI 时自动跳过</div>
-</div>
-</div>
-<div id="tasks-spark-list">${tasksSparkListHtml()}</div>
-${tasksSparkFormHtml()}
-</div>
-<div class="panel">
-<div class="row" style="justify-content:space-between">
-<div>
-<strong>主动搭话（只读摘要）</strong>
-<div class="muted tnum">状态：${pro.enabled ? '已开启' : '未启用（默认关闭）'} · 第一期只提醒永不自动发 · 今日额度 ${b.proactiveToday}/${b.proactiveMax} · 静默时段 ${esc(pro.quietStart || '22:30')}~${esc(pro.quietEnd || '08:30')}</div>
-</div>
-<button class="btn small" data-act="nav" data-args='{"section":"settings"}'>去设置调整</button>
-</div>
-</div>
-<div class="panel">
-<h3>队列、抢占与跳过日志</h3>
-<div id="tasks-queue-logs">${tasksQueueLogsHtml()}</div>
-</div>`
+    <div class="panel">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px">
+        <div>
+          <h3 style="margin-bottom:2px">续火花任务</h3>
+          <div class="muted">按设定时间自动给指定联系人发 1 条短消息续火花；当天已有往来、熔断或禁 AI 时自动跳过</div>
+        </div>
+      </div>
+      <div id="tasks-spark-list">${tasksSparkListHtml()}</div>
+      ${tasksSparkFormHtml()}
+    </div>
+    <div class="panel">
+      <div class="row" style="justify-content:space-between">
+        <div>
+          <strong>主动搭话（只读摘要）</strong>
+          <div class="muted tnum">状态：${pro.enabled ? '已开启' : '未启用（默认关闭）'} · 第一期只提醒永不自动发 · 今日额度 ${b.proactiveToday}/${b.proactiveMax} · 静默时段 ${esc(pro.quietStart || '22:30')}~${esc(pro.quietEnd || '08:30')}</div>
+        </div>
+        <button class="btn small" data-act="nav" data-args='{"section":"settings"}'>去设置调整</button>
+      </div>
+    </div>
+    <div class="panel">
+      <h3>队列、抢占与跳过日志</h3>
+      <div id="tasks-queue-logs">${tasksQueueLogsHtml()}</div>
+    </div>`
 }
 
 function trainBubble(m) {
@@ -2452,45 +2462,45 @@ const examples = contact?.profile?.examples || []
 const learning = contact?.learning || {}
 const styleSummary = learning.ownerStyle?.summary || '样本不足（多示范几条就会开始积累）'
 return `<div class="ov-grid" style="grid-template-columns:300px 1fr;align-items:start">
-<div class="panel">
-<h3>训练对象</h3>
-<div class="field" style="margin-bottom:8px">
-<label>选择联系人（真实或虚拟均可）</label>
-<select id="train-contact">
-<option value="">选择…</option>
-${contacts.map((c) => `<option value="${esc(c.name)}" ${name === c.name ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
-${name && !contacts.some((c) => c.name === name) ? `<option value="${esc(name)}" selected>${esc(name)}（虚拟）</option>` : ''}
-</select>
-</div>
-<button class="btn small" data-act="train-new-contact" style="width:100%;margin-bottom:10px">新建训练对象</button>
-<div class="g-list" style="border:1px solid var(--border);border-radius:10px;background:var(--panel-2)">
-<div class="g-row compact"><span class="muted">已学样例</span><span class="spacer"></span><span class="tnum">${examples.length} 条</span></div>
-<div class="g-row compact"><span class="muted">历史消息</span><span class="spacer"></span><span class="tnum">${learning.messages?.length || 0} 条</span></div>
-<div class="g-row compact"><span class="muted">风格归纳</span><span class="spacer"></span><span>${esc(styleSummary)}</span></div>
-</div>
-</div>
-<div class="panel">
-<h3>对话练习（纯本地学习，不发送给任何人）</h3>
-${name ? `
-<div id="train-transcript" class="chat-stream" style="max-height:280px;margin-bottom:10px">
-${S.train.log.length ? S.train.log.map(trainBubble).join('') : '<div class="muted">流程：输入一句"对方发的消息" → 让 AI 拟回复 → 你改成自己的语气确认。</div>'}
-</div>
-<div class="row" style="margin-bottom:10px">
-<input id="train-incoming" style="flex:1;background:var(--panel-2);border:1px solid var(--border);border-radius:8px;padding:6px 9px" placeholder="对方发的消息，如：在干嘛呢" />
-<button class="btn small" data-act="train-incoming">对方说 →</button>
-</div>
-${S.train.draft !== null ? `
-<div class="field"><label>AI 拟回复（可改成你的语气点"学习"）</label>
-<textarea id="train-draft">${esc(S.train.draft)}</textarea></div>
-<div class="row" style="margin-top:8px">
-<button class="btn small primary" data-act="train-learn">✓ 就这样说，学习它</button>
-<button class="btn small" data-act="train-accept">直接采用</button>
-<button class="btn small" data-act="train-redraft">重新拟一条</button>
-</div>` : `
-<button class="btn small primary" data-act="train-draft">让 AI 拟回复</button>`}
-` : '<div class="empty">请先在左侧选择或新建一个训练对象</div>'}
-</div>
-</div>`
+    <div class="panel">
+      <h3>训练对象</h3>
+      <div class="field" style="margin-bottom:8px">
+        <label>选择联系人（真实或虚拟均可）</label>
+        <select id="train-contact">
+          <option value="">选择…</option>
+          ${contacts.map((c) => `<option value="${esc(c.name)}" ${name === c.name ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
+          ${name && !contacts.some((c) => c.name === name) ? `<option value="${esc(name)}" selected>${esc(name)}（虚拟）</option>` : ''}
+        </select>
+      </div>
+      <button class="btn small" data-act="train-new-contact" style="width:100%;margin-bottom:10px">新建训练对象</button>
+      <div class="g-list" style="border:1px solid var(--border);border-radius:10px;background:var(--panel-2)">
+        <div class="g-row compact"><span class="muted">已学样例</span><span class="spacer"></span><span class="tnum">${examples.length} 条</span></div>
+        <div class="g-row compact"><span class="muted">历史消息</span><span class="spacer"></span><span class="tnum">${learning.messages?.length || 0} 条</span></div>
+        <div class="g-row compact"><span class="muted">风格归纳</span><span class="spacer"></span><span>${esc(styleSummary)}</span></div>
+      </div>
+    </div>
+    <div class="panel">
+      <h3>对话练习（纯本地学习，不发送给任何人）</h3>
+      ${name ? `
+        <div id="train-transcript" class="chat-stream" style="max-height:280px;margin-bottom:10px">
+          ${S.train.log.length ? S.train.log.map(trainBubble).join('') : '<div class="muted">流程：输入一句"对方发的消息" → 让 AI 拟回复 → 你改成自己的语气确认。</div>'}
+        </div>
+        <div class="row" style="margin-bottom:10px">
+          <input id="train-incoming" style="flex:1;background:var(--panel-2);border:1px solid var(--border);border-radius:8px;padding:6px 9px" placeholder="对方发的消息，如：在干嘛呢" />
+          <button class="btn small" data-act="train-incoming">对方说 →</button>
+        </div>
+        ${S.train.draft !== null ? `
+          <div class="field"><label>AI 拟回复（可改成你的语气点"学习"）</label>
+          <textarea id="train-draft">${esc(S.train.draft)}</textarea></div>
+          <div class="row" style="margin-top:8px">
+            <button class="btn small primary" data-act="train-learn">✓ 就这样说，学习它</button>
+            <button class="btn small" data-act="train-accept">直接采用</button>
+            <button class="btn small" data-act="train-redraft">重新拟一条</button>
+          </div>` : `
+          <button class="btn small primary" data-act="train-draft">让 AI 拟回复</button>`}
+      ` : '<div class="empty">请先在左侧选择或新建一个训练对象</div>'}
+    </div>
+  </div>`
 }
 
 const AUDIT_CATEGORY_FILTERS = {
@@ -2526,66 +2536,66 @@ function logsView() {
 const logs = S.data.logs || []
 const types = [...new Set(logs.map((l) => l.type))].sort()
 return `
-<div class="panel">
-<div class="row">
-<div class="field" style="width:240px"><label>分类 / 类型</label><select id="log-type">
-<option value="">全部记录</option>
-<option value="__cat_budget" ${S.logFilter.type === '__cat_budget' ? 'selected' : ''}>[审计] 预算与水位</option>
-<option value="__cat_breaker" ${S.logFilter.type === '__cat_breaker' ? 'selected' : ''}>[审计] 熔断与高风险拦截</option>
-<option value="__cat_hooks" ${S.logFilter.type === '__cat_hooks' ? 'selected' : ''}>[审计] 搭话钩子与冷却</option>
-${types.map((t) => `<option value="${esc(t)}" ${S.logFilter.type === t ? 'selected' : ''}>${esc(LOG_LABELS[t] || t)}</option>`).join('')}
-</select></div>
-<div class="field" style="flex:1"><label>关键词</label><input id="log-keyword" value="${esc(S.logFilter.keyword)}" placeholder="搜索消息内容 / 联系人" /></div>
-</div>
-</div>
-<div class="panel" style="padding:0" id="logs-list">${logsList()}</div>`
+    <div class="panel">
+      <div class="row">
+        <div class="field" style="width:240px"><label>分类 / 类型</label><select id="log-type">
+          <option value="">全部记录</option>
+          <option value="__cat_budget" ${S.logFilter.type === '__cat_budget' ? 'selected' : ''}>[审计] 预算与水位</option>
+          <option value="__cat_breaker" ${S.logFilter.type === '__cat_breaker' ? 'selected' : ''}>[审计] 熔断与高风险拦截</option>
+          <option value="__cat_hooks" ${S.logFilter.type === '__cat_hooks' ? 'selected' : ''}>[审计] 搭话钩子与冷却</option>
+          ${types.map((t) => `<option value="${esc(t)}" ${S.logFilter.type === t ? 'selected' : ''}>${esc(LOG_LABELS[t] || t)}</option>`).join('')}
+        </select></div>
+        <div class="field" style="flex:1"><label>关键词</label><input id="log-keyword" value="${esc(S.logFilter.keyword)}" placeholder="搜索消息内容 / 联系人" /></div>
+      </div>
+    </div>
+    <div class="panel" style="padding:0" id="logs-list">${logsList()}</div>`
 }
 
 function providersList() {
 const providers = S.data.providers || []
 if (!providers.length) return '<div class="empty" style="padding:18px">还没有配置模型。AI 回复需要至少一个 OpenAI 兼容接口。</div>'
 return `<div class="g-list" style="border:1px solid var(--border);border-radius:10px;background:var(--panel-2)">
-${providers.map((p, index) => `
-<div class="g-row" style="flex-wrap:wrap">
-<strong>${esc(p.name)}</strong>
-<span class="pill">${esc(p.model)}</span>
-${index === 0 ? '<span class="pill is-ok">主模型</span>' : '<span class="pill">备模型</span>'}
-${(p.capabilities || []).includes('vision') ? '<span class="pill is-mode-full">视觉</span>' : ''}
-<span class="muted" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.baseUrl || '')}</span>
-<span class="spacer"></span>
-<button class="btn small" data-act="provider-test" data-args='${esc(JSON.stringify({ index }))}'>测试</button>
-<button class="btn small" data-act="provider-edit" data-args='${esc(JSON.stringify({ index }))}'>编辑</button>
-${index > 0 ? `<button class="btn small" data-act="provider-primary" data-args='${esc(JSON.stringify({ name: p.name }))}'>设为主模型</button>` : ''}
-<button class="btn small danger" data-act="provider-delete" data-args='${esc(JSON.stringify({ name: p.name }))}'>删除</button>
-</div>`).join('')}
-</div>`
+    ${providers.map((p, index) => `
+      <div class="g-row" style="flex-wrap:wrap">
+        <strong>${esc(p.name)}</strong>
+        <span class="pill">${esc(p.model)}</span>
+        ${index === 0 ? '<span class="pill is-ok">主模型</span>' : '<span class="pill">备模型</span>'}
+        ${(p.capabilities || []).includes('vision') ? '<span class="pill is-mode-full">视觉</span>' : ''}
+        <span class="muted" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.baseUrl || '')}</span>
+        <span class="spacer"></span>
+        <button class="btn small" data-act="provider-test" data-args='${esc(JSON.stringify({ index }))}'>测试</button>
+        <button class="btn small" data-act="provider-edit" data-args='${esc(JSON.stringify({ index }))}'>编辑</button>
+        ${index > 0 ? `<button class="btn small" data-act="provider-primary" data-args='${esc(JSON.stringify({ name: p.name }))}'>设为主模型</button>` : ''}
+        <button class="btn small danger" data-act="provider-delete" data-args='${esc(JSON.stringify({ name: p.name }))}'>删除</button>
+      </div>`).join('')}
+  </div>`
 }
 function providerForm() {
 if (S.providerEditing === null) return ''
 const p = S.providerEditing >= 0 ? (S.data.providers || [])[S.providerEditing] || {} : {}
 return `<div class="panel">
-<h3>${S.providerEditing >= 0 ? `编辑模型：${esc(p.name || '')}` : '添加模型接口'}</h3>
-<div class="grid2">
-<div class="field"><label>名称</label><input id="pv-name" value="${esc(p.name || '')}" placeholder="如：主力模型" /></div>
-<div class="field"><label>接口地址</label><input id="pv-base" value="${esc(p.baseUrl || '')}" placeholder="如：https://generativelanguage.googleapis.com/v1beta/openai" />
-<div class="muted" id="pv-base-preview"></div></div>
-<div class="field"><label>API Key（留空保持不变）</label><input id="pv-key" type="password" value="" placeholder="sk-..." /></div>
-<div class="field"><label>模型 ID</label>
-<div class="row" style="gap:6px">
-<input id="pv-model" list="pv-model-list" value="${esc(p.model || '')}" placeholder="填写或获取模型 ID" style="flex:1" />
-<button class="btn small" data-act="provider-fetch-models">获取列表</button>
-</div>
-<datalist id="pv-model-list">${(S.modelOptions || []).map((m) => `<option value="${esc(m)}"></option>`).join('')}</datalist>
-<div class="muted" id="pv-model-status">${esc(S.modelFetchMsg || '')}</div>
-</div>
-<div class="field"><label>能力</label><label class="check"><input type="checkbox" id="pv-vision" ${((p.capabilities || []).includes('vision')) ? 'checked' : ''}/> 支持图片/视频识别</label></div>
-<div class="field"><label>音频转写模型（可选）</label><input id="pv-trans" value="${esc(p.transcriptionModel || '')}" placeholder="whisper-1" /></div>
-</div>
-<div class="row" style="margin-top:10px">
-<button class="btn small primary" data-act="provider-save" data-args='${esc(JSON.stringify({ index: S.providerEditing }))}'>保存</button>
-<button class="btn small" data-act="provider-cancel">取消</button>
-</div>
-</div>`
+    <h3>${S.providerEditing >= 0 ? `编辑模型：${esc(p.name || '')}` : '添加模型接口'}</h3>
+    <div class="grid2">
+      <div class="field"><label>名称</label><input id="pv-name" value="${esc(p.name || '')}" placeholder="如：主力模型" /></div>
+      <div class="field"><label>接口地址</label><input id="pv-base" value="${esc(p.baseUrl || '')}" placeholder="如：https://generativelanguage.googleapis.com/v1beta/openai" />
+        <div class="muted" id="pv-base-preview"></div></div>
+      <div class="field"><label>API Key（留空保持不变）</label><input id="pv-key" type="password" value="" placeholder="sk-..." /></div>
+      <div class="field"><label>模型 ID</label>
+        <div class="row" style="gap:6px">
+          <input id="pv-model" list="pv-model-list" value="${esc(p.model || '')}" placeholder="填写或获取模型 ID" style="flex:1" />
+          <button class="btn small" data-act="provider-fetch-models">获取列表</button>
+        </div>
+        <datalist id="pv-model-list">${(S.modelOptions || []).map((m) => `<option value="${esc(m)}"></option>`).join('')}</datalist>
+        <div class="muted" id="pv-model-status">${esc(S.modelFetchMsg || '')}</div>
+      </div>
+      <div class="field"><label>能力</label><label class="check"><input type="checkbox" id="pv-vision" ${((p.capabilities || []).includes('vision')) ? 'checked' : ''}/> 支持图片/视频识别</label></div>
+      <div class="field"><label>音频转写模型（可选）</label><input id="pv-trans" value="${esc(p.transcriptionModel || '')}" placeholder="whisper-1" /></div>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button class="btn small primary" data-act="provider-save" data-args='${esc(JSON.stringify({ index: S.providerEditing }))}'>保存</button>
+      <button class="btn small" data-act="provider-cancel">取消</button>
+    </div>
+  </div>`
 }
 async function refreshBasePreview() {
 const input = document.getElementById('pv-base')
@@ -2665,25 +2675,25 @@ const lockLabel = b.budgetLevel >= 100
 ? '🔒 100% 降格 M4'
 : (b.budgetLevel >= 80 ? '🔒 80% 预算强制经济' : (snap.stateSet.global_safety_breaker ? '🔒 全局总停锁定' : ''))
 return `
-<div class="g-row">
-<div>
-<div class="row" style="gap:6px">
-<span>全局默认回复模式</span>
-${lockLabel ? `<span class="pill is-locked">${esc(lockLabel)}</span>` : ''}
-</div>
-<div class="muted">联系人无 override 且未指定档位时生效；经济：最多 4 图 / 记忆 0.5x / 关连发尾巴</div>
-</div>
-<span class="spacer"></span>
-<div class="seg">
-<button class="seg-btn ${defaultMode === 'economy' ? 'active' : ''}" data-act="set-global-mode" data-args='{"mode":"economy"}'>经济</button>
-<button class="seg-btn ${defaultMode === 'full' ? 'active' : ''}" data-act="set-global-mode" data-args='{"mode":"full"}' ${budgetLocked ? 'disabled' : ''}>全面</button>
-</div>
-</div>
-<div class="g-row compact">
-<span class="muted">当前真实账本水位（日线 $${b.dailyBudgetUsd.toFixed(2)} · 月硬墙 $${b.monthlyBudgetUsd.toFixed(0)}）</span>
-<span class="spacer"></span>
-<span class="pill ${b.budgetLevel >= 100 ? 'is-budget-halt' : b.budgetLevel >= 80 ? 'is-budget-warn' : 'is-ok'} tnum">今日 $${b.spentUsd.toFixed(2)}/${b.dailyBudgetUsd.toFixed(2)} · ${b.moneyPct}% | 本月 $${b.monthUsd.toFixed(2)}/${b.monthlyBudgetUsd.toFixed(0)}</span>
-</div>`
+    <div class="g-row">
+      <div>
+        <div class="row" style="gap:6px">
+          <span>全局默认回复模式</span>
+          ${lockLabel ? `<span class="pill is-locked">${esc(lockLabel)}</span>` : ''}
+        </div>
+        <div class="muted">联系人无 override 且未指定档位时生效；经济：最多 4 图 / 记忆 0.5x / 关连发尾巴</div>
+      </div>
+      <span class="spacer"></span>
+      <div class="seg">
+        <button class="seg-btn ${defaultMode === 'economy' ? 'active' : ''}" data-act="set-global-mode" data-args='{"mode":"economy"}'>经济</button>
+        <button class="seg-btn ${defaultMode === 'full' ? 'active' : ''}" data-act="set-global-mode" data-args='{"mode":"full"}' ${budgetLocked ? 'disabled' : ''}>全面</button>
+      </div>
+    </div>
+    <div class="g-row compact">
+      <span class="muted">当前真实账本水位（日线 $${b.dailyBudgetUsd.toFixed(2)} · 月硬墙 $${b.monthlyBudgetUsd.toFixed(0)}）</span>
+      <span class="spacer"></span>
+      <span class="pill ${b.budgetLevel >= 100 ? 'is-budget-halt' : b.budgetLevel >= 80 ? 'is-budget-warn' : 'is-ok'} tnum">今日 $${b.spentUsd.toFixed(2)}/${b.dailyBudgetUsd.toFixed(2)} · ${b.moneyPct}% | 本月 $${b.monthUsd.toFixed(2)}/${b.monthlyBudgetUsd.toFixed(0)}</span>
+    </div>`
 }
 function settingsQuotaStatusHtml() {
 const b = computeBudgetSnapshot(S.data)
@@ -2719,194 +2729,200 @@ const lockReason = String(st.proactiveLockReason || engine.lockReason || '')
 const failures = Number(engine.consecutiveFailures || 0)
 const capped = b.proactiveToday >= dailyCap
 return `
-<div class="g-list" style="border:1px solid var(--border);border-radius:10px;background:var(--panel-2);margin-bottom:10px">
-<div class="g-row">
-<div>
-<div class="row" style="gap:6px">
-<strong>主动搭话总开关</strong>
-<span class="pill is-locked">第一期只提醒、永不自动发</span>
-</div>
-<div class="muted">默认关闭；仅生成提醒型草稿推入草稿箱，由人工复制粘贴发送</div>
-</div>
-<span class="spacer"></span>
-<span class="muted">${enabled ? '已开启' : '已关闭'}</span>
-<button class="switch safe ${enabled ? 'on' : ''}" id="settings-proactive-switch" data-act="toggle-proactive-enabled" title="开启或关闭主动搭话"></button>
-</div>
-<div class="g-row">
-<div>
-<div>每日上限（只读）</div>
-<div class="muted">受引擎硬顶约束（dailyCap = ${dailyCap} 条/天，点忽略不退额度）</div>
-</div>
-<span class="spacer"></span>
-<span class="pill ${capped ? 'is-budget-warn' : ''} tnum">今日已用 ${b.proactiveToday} / ${dailyCap}</span>
-</div>
-<div class="g-row">
-<div>
-<div>静默时段（只读）</div>
-<div class="muted">静默窗内不推送搭话草稿，顺延至次日窗口恢复后触发</div>
-</div>
-<span class="spacer"></span>
-<span class="pill tnum">${esc(quietStart)} – ${esc(quietEnd)}</span>
-</div>
-<div class="g-row">
-<div>
-<div>冷却与门控规则（只读）</div>
-<div class="muted">双向对话 ≥ ${minRounds} 轮 · 窗口 ${windowMinH}h–${windowMaxD}d · 同联系人 ${cooldownDays} 天冷却 · 忽略钩子 30 天抑制（连 3 次降频）</div>
-</div>
-<span class="spacer"></span>
-<span class="pill is-locked">引擎强制</span>
-</div>
-<div class="g-row">
-<div>
-<div class="row" style="gap:6px">
-<span>模块锁定状态</span>
-${locked
+    <div class="g-list" style="border:1px solid var(--border);border-radius:10px;background:var(--panel-2);margin-bottom:10px">
+      <div class="g-row">
+        <div>
+          <div class="row" style="gap:6px">
+            <strong>主动搭话总开关</strong>
+            <span class="pill is-locked">第一期只提醒、永不自动发</span>
+          </div>
+          <div class="muted">默认关闭；仅生成提醒型草稿推入草稿箱，由人工复制粘贴发送</div>
+        </div>
+        <span class="spacer"></span>
+        <span class="muted">${enabled ? '已开启' : '已关闭'}</span>
+        <button class="switch safe ${enabled ? 'on' : ''}" id="settings-proactive-switch" data-act="toggle-proactive-enabled" title="开启或关闭主动搭话"></button>
+      </div>
+      <div class="g-row">
+        <div>
+          <div>每日上限（只读）</div>
+          <div class="muted">受引擎硬顶约束（dailyCap = ${dailyCap} 条/天，点忽略不退额度）</div>
+        </div>
+        <span class="spacer"></span>
+        <span class="pill ${capped ? 'is-budget-warn' : ''} tnum">今日已用 ${b.proactiveToday} / ${dailyCap}</span>
+      </div>
+      <div class="g-row">
+        <div>
+          <div>静默时段（只读）</div>
+          <div class="muted">静默窗内不推送搭话草稿，顺延至次日窗口恢复后触发</div>
+        </div>
+        <span class="spacer"></span>
+        <span class="pill tnum">${esc(quietStart)} – ${esc(quietEnd)}</span>
+      </div>
+      <div class="g-row">
+        <div>
+          <div>冷却与门控规则（只读）</div>
+          <div class="muted">双向对话 ≥ ${minRounds} 轮 · 窗口 ${windowMinH}h–${windowMaxD}d · 同联系人 ${cooldownDays} 天冷却 · 忽略钩子 30 天抑制（连 3 次降频）</div>
+        </div>
+        <span class="spacer"></span>
+        <span class="pill is-locked">引擎强制</span>
+      </div>
+      <div class="g-row">
+        <div>
+          <div class="row" style="gap:6px">
+            <span>模块锁定状态</span>
+            ${locked
 ? `<span class="pill is-tripped">🔒 已锁死${lockReason ? ` · ${esc(lockReason)}` : ''}（连续失败 ${failures} 次）</span>`
 : '<span class="pill is-ok">● 正常未锁</span>'}
-</div>
-<div class="muted">${locked ? '连续失败或质量保险丝触发锁死，请排查后手动确认解锁' : '无异常锁定；仅在触发锁死后允许点击右侧按钮解除'}</div>
-</div>
-<span class="spacer"></span>
-<button class="btn small ${locked ? 'primary' : ''}" id="settings-proactive-unlock-btn" data-act="unlock-proactive" ${locked ? '' : 'disabled'}>确认并解除锁死</button>
-</div>
-<div class="g-row">
-<div>
-<div>二期自动发送</div>
-<div class="muted">需第一期积累足够人工审核样本与零编造记录后方可立项解锁</div>
-</div>
-<span class="spacer"></span>
-<span class="pill is-locked">🔒 二期自动发送未解锁（灰标锁定）</span>
-</div>
-</div>`
+          </div>
+          <div class="muted">${locked ? '连续失败或质量保险丝触发锁死，请排查后手动确认解锁' : '无异常锁定；仅在触发锁死后允许点击右侧按钮解除'}</div>
+        </div>
+        <span class="spacer"></span>
+        <button class="btn small ${locked ? 'primary' : ''}" id="settings-proactive-unlock-btn" data-act="unlock-proactive" ${locked ? '' : 'disabled'}>确认并解除锁死</button>
+      </div>
+      <div class="g-row">
+        <div>
+          <div>二期自动发送</div>
+          <div class="muted">需第一期积累足够人工审核样本与零编造记录后方可立项解锁</div>
+        </div>
+        <span class="spacer"></span>
+        <span class="pill is-locked">🔒 二期自动发送未解锁（灰标锁定）</span>
+      </div>
+    </div>`
 }
 function settingsView() {
 const st = S.data.settings || {}
 const accounts = S.accounts.accounts || []
 return `
-<div id="settings-lock-banner">${settingsLockBannerHtml()}</div>
-<div class="section-hd">模型（已并入设置）</div>
-${providerForm()}
-<div class="panel">
-<div class="row" style="margin-bottom:8px">
-<strong>模型接口列表（多账号共享，按顺序故障转移）</strong>
-<span class="spacer"></span>
-<label class="check"><input type="checkbox" data-path="settings.failoverEnabled" ${st.failoverEnabled !== false ? 'checked' : ''}/> 故障转移</label>
-<button class="btn small primary" data-act="provider-new">添加模型</button>
-</div>
-<div id="providers-list">${providersList()}</div>
-</div>
-<div class="section-hd">通用与外观</div>
-<div class="panel">
-<div class="grid3">
-<div class="field"><label>主题外观</label><select data-path="appearance.theme">
-${[['auto', '跟随系统'], ['light', '浅色'], ['dark', '深色']].map(([v, t]) => `<option value="${v}" ${(S.data.appearance.theme || 'auto') === v ? 'selected' : ''}>${t}</option>`).join('')}
-</select></div>
-<div class="field"><label>默认语气</label><input data-path="appearance.defaultTone" value="${esc(S.data.appearance.defaultTone || '')}" placeholder="留空自动跟随语境" /></div>
-<div class="field"><label>开机自启</label><select data-path="settings.launchOnStartup">
-<option value="off" ${!st.launchOnStartup ? 'selected' : ''}>关闭</option><option value="on" ${st.launchOnStartup ? 'selected' : ''}>开启</option>
-</select></div>
-<div class="field"><label>静默启动</label><select data-path="settings.startMinimized">
-<option value="off" ${!st.startMinimized ? 'selected' : ''}>关闭（正常弹出主窗口）</option><option value="on" ${st.startMinimized ? 'selected' : ''}>开启（静默最小化到托盘）</option>
-</select></div>
-<div class="field"><label>关闭窗口时</label><select data-path="settings.minimizeToTray">
-<option value="on" ${st.minimizeToTray !== false ? 'selected' : ''}>最小化到托盘</option><option value="off" ${st.minimizeToTray === false ? 'selected' : ''}>退出程序</option>
-</select></div>
-</div>
-</div>
-<div class="section-hd">回复行为与双模式预算</div>
-<div class="panel">
-<div class="g-list" id="settings-mode-controls" style="border:1px solid var(--border);border-radius:10px;background:var(--panel-2);margin-bottom:10px">
-${settingsModeControlsHtml()}
-</div>
-<div class="grid3">
-<div class="field"><label>每日回复上限 <span id="settings-quota-status">${settingsQuotaStatusHtml()}</span></label><input data-path="automation.dailyLimit" value="${esc(S.data.automation.dailyLimit ?? 30)}" /></div>
-<div class="field"><label>单联系人每日上限</label><input data-path="automation.maxPerContactDaily" value="${esc(S.data.automation.maxPerContactDaily ?? 25)}" /></div>
-<div class="field"><label>日预算口径（美元）</label><input data-path="settings.dailyBudgetUsd" value="${esc(st.dailyBudgetUsd ?? 0.2)}" /></div>
-<div class="field"><label>第二条消息（连发）</label><select data-path="settings.twoMessageChance">
-<option value="0" ${Number(st.twoMessageChance) === 0 ? 'selected' : ''}>关闭</option>
-<option value="0.35" ${Math.abs(Number(st.twoMessageChance ?? 0.35) - 0.35) < 0.01 ? 'selected' : ''}>偶尔（35%）</option>
-<option value="0.6" ${Math.abs(Number(st.twoMessageChance) - 0.6) < 0.01 ? 'selected' : ''}>经常（60%）</option>
-</select></div>
-<div class="field"><label>轮询间隔（秒）</label><input data-path="settings.refreshInterval" value="${esc(st.refreshInterval || '5')}" /></div>
-<div class="field"><label>AI 回复先拟草稿</label><select data-path="settings.aiReplyDraftOnly">
-<option value="off" ${!st.aiReplyDraftOnly ? 'selected' : ''}>关闭（自动发送）</option><option value="on" ${st.aiReplyDraftOnly ? 'selected' : ''}>开启（去草稿页确认）</option>
-</select></div>
-<div class="field"><label>消息标注 AI 模型</label><select data-path="settings.showAiModelLabel">
-<option value="on" ${st.showAiModelLabel !== false ? 'selected' : ''}>显示【AI·模型】前缀</option><option value="off" ${st.showAiModelLabel === false ? 'selected' : ''}>不显示</option>
-</select></div>
-<div class="field"><label>低落情绪同频测试</label><select data-path="settings.moodLowTest.enabled">
-<option value="on" ${st.moodLowTest?.enabled !== false ? 'selected' : ''}>开启（轻度低落回应）</option><option value="off" ${st.moodLowTest?.enabled === false ? 'selected' : ''}>关闭（保持基线）</option>
-</select></div>
-<div class="field"><label>话题冷暖试点（v1.3）</label><select data-path="settings.topicWarmth.enabled">
-<option value="on" ${st.topicWarmth?.enabled !== false ? 'selected' : ''}>开启（仅试点联系人）</option><option value="off" ${st.topicWarmth?.enabled === false ? 'selected' : ''}>关闭（保持基线）</option>
-</select></div>
-<div class="field"><label>免打扰时段</label><select data-path="settings.quietHours">
-<option value="off" ${!st.quietHours ? 'selected' : ''}>关闭</option><option value="on" ${st.quietHours ? 'selected' : ''}>开启</option>
-</select></div>
-<div class="field"><label>免打扰开始</label><input data-path="settings.quietStart" value="${esc(st.quietStart || '23:00')}" /></div>
-<div class="field"><label>免打扰结束</label><input data-path="settings.quietEnd" value="${esc(st.quietEnd || '07:00')}" /></div>
-</div>
-</div>
-<div class="section-hd">主动搭话</div>
-<div class="panel" id="settings-proactive-card">
-${settingsProactiveCardHtml()}
-</div>
-<div class="section-hd">媒体识别</div>
-<div class="panel">
-<div class="grid3">
-<div class="field"><label>视频回复</label><select data-path="settings.videoReplyEnabled">
-<option value="on" ${st.videoReplyEnabled !== false ? 'selected' : ''}>开启</option><option value="off" ${st.videoReplyEnabled === false ? 'selected' : ''}>关闭</option>
-</select></div>
-<div class="field"><label>识别模式</label><select data-path="settings.videoRecognitionMode">
-<option value="smart" ${st.videoRecognitionMode !== 'comments' && st.videoRecognitionMode !== 'lite' ? 'selected' : ''}>智能（先理解再回复）</option>
-<option value="comments" ${st.videoRecognitionMode === 'comments' ? 'selected' : ''}>轻量（仅文案与评论）</option>
-<option value="lite" ${st.videoRecognitionMode === 'lite' ? 'selected' : ''}>极简（仅文字）</option>
-</select></div>
-</div>
-</div>
-<div class="section-hd">记忆、日志与通知</div>
-<div class="panel">
-<div class="grid3">
-<div class="field"><label>长期记忆 <span id="settings-memory-status">${settingsMemoryStatusHtml()}</span></label><select data-path="settings.longTermMemory">
-<option value="on" ${st.longTermMemory !== false ? 'selected' : ''}>开启（自动提炼对方信息）</option><option value="off" ${st.longTermMemory === false ? 'selected' : ''}>关闭</option>
-</select></div>
-<div class="field"><label>自动学习新联系人</label><select data-path="settings.autoLearnContacts">
-<option value="on" ${st.autoLearnContacts !== false ? 'selected' : ''}>开启</option><option value="off" ${st.autoLearnContacts === false ? 'selected' : ''}>关闭</option>
-</select></div>
-<div class="field"><label>日志保留（天）</label><input data-path="settings.logRetention" value="${esc(st.logRetention || '30')}" /></div>
-<div class="field"><label>写入运行记录</label><select data-path="settings.saveLogs">
-<option value="on" ${st.saveLogs !== false ? 'selected' : ''}>开启</option><option value="off" ${st.saveLogs === false ? 'selected' : ''}>关闭</option>
-</select></div>
-<div class="field"><label>桌面通知</label><select data-path="settings.desktopNotifications">
-<option value="on" ${st.desktopNotifications !== false ? 'selected' : ''}>开启</option><option value="off" ${st.desktopNotifications === false ? 'selected' : ''}>关闭</option>
-</select></div>
-<div class="field"><label>失败时通知</label><select data-path="settings.notifyOnFailure">
-<option value="on" ${st.notifyOnFailure !== false ? 'selected' : ''}>开启</option><option value="off" ${st.notifyOnFailure === false ? 'selected' : ''}>关闭</option>
-</select></div>
-</div>
-</div>
-<div class="section-hd">账号管理与关于</div>
-<div class="panel">
-<div class="row" style="margin-bottom:8px">
-<button class="btn small" data-act="account-add">添加账号</button>
-<span class="spacer"></span>
-<span class="muted">抖音回复助手 v${esc(S.info?.version || '')}</span>
-<button class="btn small" data-act="check-update">检查更新</button>
-</div>
-<div class="g-list" style="border:1px solid var(--border);border-radius:10px;background:var(--panel-2)">
-${accounts.map((a) => `
-<div class="g-row">
-<strong>${esc(a.name)}</strong>
-<span class="pill tnum">${a.contacts || 0} 位联系人</span>
-${S.accounts.active === a.id ? '<span class="pill is-ok">当前</span>' : ''}
-<span class="spacer"></span>
-${S.accounts.active !== a.id ? `<button class="btn small" data-act="account-switch" data-args='${esc(JSON.stringify({ id: a.id }))}'>切换</button>` : ''}
-<button class="btn small" data-act="account-rename" data-args='${esc(JSON.stringify({ id: a.id, name: a.name }))}'>重命名</button>
-<button class="btn small" data-act="account-logout" data-args='${esc(JSON.stringify({ id: a.id }))}'>退出登录</button>
-<button class="btn small danger" data-act="account-wipe" data-args='${esc(JSON.stringify({ id: a.id }))}'>删除</button>
-</div>`).join('')}
-</div>
-</div>`
+    <div id="settings-lock-banner">${settingsLockBannerHtml()}</div>
+    <div class="section-hd">模型（已并入设置）</div>
+    ${providerForm()}
+    <div class="panel">
+      <div class="row" style="margin-bottom:8px">
+        <strong>模型接口列表（多账号共享，按顺序故障转移）</strong>
+        <span class="spacer"></span>
+        <label class="check"><input type="checkbox" data-path="settings.failoverEnabled" ${st.failoverEnabled !== false ? 'checked' : ''}/> 故障转移</label>
+        <button class="btn small primary" data-act="provider-new">添加模型</button>
+      </div>
+      <div id="providers-list">${providersList()}</div>
+    </div>
+
+    <div class="section-hd">通用与外观</div>
+    <div class="panel">
+      <div class="grid3">
+        <div class="field"><label>主题外观</label><select data-path="appearance.theme">
+          ${[['auto', '跟随系统'], ['light', '浅色'], ['dark', '深色']].map(([v, t]) => `<option value="${v}" ${(S.data.appearance.theme || 'auto') === v ? 'selected' : ''}>${t}</option>`).join('')}
+        </select></div>
+        <div class="field"><label>默认语气</label><input data-path="appearance.defaultTone" value="${esc(S.data.appearance.defaultTone || '')}" placeholder="留空自动跟随语境" /></div>
+        <div class="field"><label>开机自启</label><select data-path="settings.launchOnStartup">
+          <option value="off" ${!st.launchOnStartup ? 'selected' : ''}>关闭</option><option value="on" ${st.launchOnStartup ? 'selected' : ''}>开启</option>
+        </select></div>
+        <div class="field"><label>静默启动</label><select data-path="settings.startMinimized">
+          <option value="off" ${!st.startMinimized ? 'selected' : ''}>关闭（正常弹出主窗口）</option><option value="on" ${st.startMinimized ? 'selected' : ''}>开启（静默最小化到托盘）</option>
+        </select></div>
+        <div class="field"><label>关闭窗口时</label><select data-path="settings.minimizeToTray">
+          <option value="on" ${st.minimizeToTray !== false ? 'selected' : ''}>最小化到托盘</option><option value="off" ${st.minimizeToTray === false ? 'selected' : ''}>退出程序</option>
+        </select></div>
+      </div>
+    </div>
+
+    <div class="section-hd">回复行为与双模式预算</div>
+    <div class="panel">
+      <div class="g-list" id="settings-mode-controls" style="border:1px solid var(--border);border-radius:10px;background:var(--panel-2);margin-bottom:10px">
+        ${settingsModeControlsHtml()}
+      </div>
+      <div class="grid3">
+        <div class="field"><label>每日回复上限 <span id="settings-quota-status">${settingsQuotaStatusHtml()}</span></label><input data-path="automation.dailyLimit" value="${esc(S.data.automation.dailyLimit ?? 30)}" /></div>
+        <div class="field"><label>单联系人每日上限</label><input data-path="automation.maxPerContactDaily" value="${esc(S.data.automation.maxPerContactDaily ?? 25)}" /></div>
+        <div class="field"><label>日预算口径（美元）</label><input data-path="settings.dailyBudgetUsd" value="${esc(st.dailyBudgetUsd ?? 0.2)}" /></div>
+        <div class="field"><label>第二条消息（连发）</label><select data-path="settings.twoMessageChance">
+          <option value="0" ${Number(st.twoMessageChance) === 0 ? 'selected' : ''}>关闭</option>
+          <option value="0.35" ${Math.abs(Number(st.twoMessageChance ?? 0.35) - 0.35) < 0.01 ? 'selected' : ''}>偶尔（35%）</option>
+          <option value="0.6" ${Math.abs(Number(st.twoMessageChance) - 0.6) < 0.01 ? 'selected' : ''}>经常（60%）</option>
+        </select></div>
+        <div class="field"><label>轮询间隔（秒）</label><input data-path="settings.refreshInterval" value="${esc(st.refreshInterval || '5')}" /></div>
+        <div class="field"><label>AI 回复先拟草稿</label><select data-path="settings.aiReplyDraftOnly">
+          <option value="off" ${!st.aiReplyDraftOnly ? 'selected' : ''}>关闭（自动发送）</option><option value="on" ${st.aiReplyDraftOnly ? 'selected' : ''}>开启（去草稿页确认）</option>
+        </select></div>
+        <div class="field"><label>消息标注 AI 模型</label><select data-path="settings.showAiModelLabel">
+          <option value="on" ${st.showAiModelLabel !== false ? 'selected' : ''}>显示【AI·模型】前缀</option><option value="off" ${st.showAiModelLabel === false ? 'selected' : ''}>不显示</option>
+        </select></div>
+        <div class="field"><label>低落情绪同频测试</label><select data-path="settings.moodLowTest.enabled">
+          <option value="on" ${st.moodLowTest?.enabled !== false ? 'selected' : ''}>开启（轻度低落回应）</option><option value="off" ${st.moodLowTest?.enabled === false ? 'selected' : ''}>关闭（保持基线）</option>
+        </select></div>
+        <div class="field"><label>话题冷暖试点（v1.3）</label><select data-path="settings.topicWarmth.enabled">
+          <option value="on" ${st.topicWarmth?.enabled !== false ? 'selected' : ''}>开启（仅试点联系人）</option><option value="off" ${st.topicWarmth?.enabled === false ? 'selected' : ''}>关闭（保持基线）</option>
+        </select></div>
+        <div class="field"><label>免打扰时段</label><select data-path="settings.quietHours">
+          <option value="off" ${!st.quietHours ? 'selected' : ''}>关闭</option><option value="on" ${st.quietHours ? 'selected' : ''}>开启</option>
+        </select></div>
+        <div class="field"><label>免打扰开始</label><input data-path="settings.quietStart" value="${esc(st.quietStart || '23:00')}" /></div>
+        <div class="field"><label>免打扰结束</label><input data-path="settings.quietEnd" value="${esc(st.quietEnd || '07:00')}" /></div>
+      </div>
+    </div>
+
+    <div class="section-hd">主动搭话</div>
+    <div class="panel" id="settings-proactive-card">
+      ${settingsProactiveCardHtml()}
+    </div>
+
+    <div class="section-hd">媒体识别</div>
+    <div class="panel">
+      <div class="grid3">
+        <div class="field"><label>视频回复</label><select data-path="settings.videoReplyEnabled">
+          <option value="on" ${st.videoReplyEnabled !== false ? 'selected' : ''}>开启</option><option value="off" ${st.videoReplyEnabled === false ? 'selected' : ''}>关闭</option>
+        </select></div>
+        <div class="field"><label>识别模式</label><select data-path="settings.videoRecognitionMode">
+          <option value="smart" ${st.videoRecognitionMode !== 'comments' && st.videoRecognitionMode !== 'lite' ? 'selected' : ''}>智能（先理解再回复）</option>
+          <option value="comments" ${st.videoRecognitionMode === 'comments' ? 'selected' : ''}>轻量（仅文案与评论）</option>
+          <option value="lite" ${st.videoRecognitionMode === 'lite' ? 'selected' : ''}>极简（仅文字）</option>
+        </select></div>
+      </div>
+    </div>
+
+    <div class="section-hd">记忆、日志与通知</div>
+    <div class="panel">
+      <div class="grid3">
+        <div class="field"><label>长期记忆 <span id="settings-memory-status">${settingsMemoryStatusHtml()}</span></label><select data-path="settings.longTermMemory">
+          <option value="on" ${st.longTermMemory !== false ? 'selected' : ''}>开启（自动提炼对方信息）</option><option value="off" ${st.longTermMemory === false ? 'selected' : ''}>关闭</option>
+        </select></div>
+        <div class="field"><label>自动学习新联系人</label><select data-path="settings.autoLearnContacts">
+          <option value="on" ${st.autoLearnContacts !== false ? 'selected' : ''}>开启</option><option value="off" ${st.autoLearnContacts === false ? 'selected' : ''}>关闭</option>
+        </select></div>
+        <div class="field"><label>日志保留（天）</label><input data-path="settings.logRetention" value="${esc(st.logRetention || '30')}" /></div>
+        <div class="field"><label>写入运行记录</label><select data-path="settings.saveLogs">
+          <option value="on" ${st.saveLogs !== false ? 'selected' : ''}>开启</option><option value="off" ${st.saveLogs === false ? 'selected' : ''}>关闭</option>
+        </select></div>
+        <div class="field"><label>桌面通知</label><select data-path="settings.desktopNotifications">
+          <option value="on" ${st.desktopNotifications !== false ? 'selected' : ''}>开启</option><option value="off" ${st.desktopNotifications === false ? 'selected' : ''}>关闭</option>
+        </select></div>
+        <div class="field"><label>失败时通知</label><select data-path="settings.notifyOnFailure">
+          <option value="on" ${st.notifyOnFailure !== false ? 'selected' : ''}>开启</option><option value="off" ${st.notifyOnFailure === false ? 'selected' : ''}>关闭</option>
+        </select></div>
+      </div>
+    </div>
+
+    <div class="section-hd">账号管理与关于</div>
+    <div class="panel">
+      <div class="row" style="margin-bottom:8px">
+        <button class="btn small" data-act="account-add">添加账号</button>
+        <span class="spacer"></span>
+        <span class="muted">抖音回复助手 v${esc(S.info?.version || '')}</span>
+        <button class="btn small" data-act="check-update">检查更新</button>
+      </div>
+      <div class="g-list" style="border:1px solid var(--border);border-radius:10px;background:var(--panel-2)">
+        ${accounts.map((a) => `
+          <div class="g-row">
+            <strong>${esc(a.name)}</strong>
+            <span class="pill tnum">${a.contacts || 0} 位联系人</span>
+            ${S.accounts.active === a.id ? '<span class="pill is-ok">当前</span>' : ''}
+            <span class="spacer"></span>
+            ${S.accounts.active !== a.id ? `<button class="btn small" data-act="account-switch" data-args='${esc(JSON.stringify({ id: a.id }))}'>切换</button>` : ''}
+            <button class="btn small" data-act="account-rename" data-args='${esc(JSON.stringify({ id: a.id, name: a.name }))}'>重命名</button>
+            <button class="btn small" data-act="account-logout" data-args='${esc(JSON.stringify({ id: a.id }))}'>退出登录</button>
+            <button class="btn small danger" data-act="account-wipe" data-args='${esc(JSON.stringify({ id: a.id }))}'>删除</button>
+          </div>`).join('')}
+      </div>
+    </div>`
 }
 
 function render() {
@@ -2925,13 +2941,13 @@ settings: settingsView,
 }
 const bp = getResponsiveBreakpoint()
 document.getElementById('app').innerHTML = `
-<div class="layout bp-${bp.tier}">
-${railHtml()}
-<div class="main">
-${topbarHtml()}
-<div class="view">${views[S.section] ? views[S.section]() : overviewView()}</div>
-</div>
-</div>`
+    <div class="layout bp-${bp.tier}">
+      ${railHtml()}
+      <div class="main">
+        ${topbarHtml()}
+        <div class="view">${views[S.section] ? views[S.section]() : overviewView()}</div>
+      </div>
+    </div>`
 restoreScrolls()
 restoreFocusState()
 if (document.getElementById('pv-base')) refreshBasePreview()
@@ -3640,13 +3656,13 @@ return new Promise((resolve) => {
 const overlay = document.createElement('div')
 overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.45);display:flex;align-items:center;justify-content:center;z-index:99'
 overlay.innerHTML = `<div style="background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:16px;width:360px">
-<div style="margin-bottom:8px;font-weight:600">${esc(title)}</div>
-<input id="asktext-input" style="width:100%;background:var(--panel-2);border:1px solid var(--border);border-radius:8px;padding:7px 9px" value="${esc(defaultValue)}" />
-<div class="row" style="margin-top:10px;justify-content:flex-end">
-<button class="btn small" id="asktext-cancel">取消</button>
-<button class="btn small primary" id="asktext-ok">确定</button>
-</div>
-</div>`
+      <div style="margin-bottom:8px;font-weight:600">${esc(title)}</div>
+      <input id="asktext-input" style="width:100%;background:var(--panel-2);border:1px solid var(--border);border-radius:8px;padding:7px 9px" value="${esc(defaultValue)}" />
+      <div class="row" style="margin-top:10px;justify-content:flex-end">
+        <button class="btn small" id="asktext-cancel">取消</button>
+        <button class="btn small primary" id="asktext-ok">确定</button>
+      </div>
+    </div>`
 document.body.appendChild(overlay)
 const input = overlay.querySelector('#asktext-input')
 input.focus(); input.select()
