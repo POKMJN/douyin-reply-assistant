@@ -1925,6 +1925,143 @@ function checkTimeOfDayGreeting(text, nowMs = Date.now()) {
   return { blocked: false, reason: '', hit: '', period, hour }
 }
 
+
+// ---- v2.3.6 日期一致性守卫：星期/节日问候与今天（Asia/Shanghai）不符即拦截 ----
+// 背景：2027-01-02 周六续火花发出「周五加油呀」「元旦快乐呀」——续火花 prompt
+// 原先根本没注入日期（本版已补注入），且守卫不查星期/节日。设计保守防误杀：
+// 只拦「断言今天是周X」与「节日祝贺型」表述；上/下/这周X、周X见、提前祝、
+// 引号内转述、节日提及型（元旦那天）一律放行，拿不准宁可放行。
+const WEEKDAY_CHAR_TO_DAY = { '日': 0, '天': 0, '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6 }
+// 固定日期节日祝贺表：name -> { mmdd, graceAfterDays }（eve 前一天祝福放行）
+const FIXED_FESTIVAL_GREETINGS = [
+  { names: ['元旦'], mmdd: '01-01', graceAfterDays: 0 },
+  { names: ['情人节'], mmdd: '02-14', graceAfterDays: 0 },
+  { names: ['妇女节', '女神节'], mmdd: '03-08', graceAfterDays: 0 },
+  { names: ['植树节'], mmdd: '03-12', graceAfterDays: 0 },
+  { names: ['愚人节'], mmdd: '04-01', graceAfterDays: 0 },
+  { names: ['劳动节', '五一'], mmdd: '05-01', graceAfterDays: 0 },
+  { names: ['青年节', '五四'], mmdd: '05-04', graceAfterDays: 0 },
+  { names: ['儿童节', '六一'], mmdd: '06-01', graceAfterDays: 0 },
+  { names: ['建党节'], mmdd: '07-01', graceAfterDays: 0 },
+  { names: ['建军节', '八一'], mmdd: '08-01', graceAfterDays: 0 },
+  { names: ['教师节'], mmdd: '09-10', graceAfterDays: 0 },
+  { names: ['国庆节', '国庆'], mmdd: '10-01', graceAfterDays: 6 },
+  { names: ['万圣节'], mmdd: '10-31', graceAfterDays: 0 },
+  { names: ['平安夜'], mmdd: '12-24', graceAfterDays: 0 },
+  { names: ['圣诞节', '圣诞'], mmdd: '12-25', graceAfterDays: 0 },
+]
+// 农历节日祝贺表：仅当 LUNAR_FESTIVALS 有该年可靠数据时才查，无数据年份不猜不拦
+const LUNAR_FESTIVAL_GREETINGS = [
+  { names: ['腊八节', '腊八'], festival: '腊八节', graceAfterDays: 0 },
+  { names: ['除夕'], festival: '除夕', graceAfterDays: 0 },
+  { names: ['春节', '过年'], festival: '春节', graceAfterDays: 6 },
+  { names: ['元宵节', '元宵'], festival: '元宵节', graceAfterDays: 0 },
+  { names: ['端午节', '端午'], festival: '端午节', graceAfterDays: 0 },
+  { names: ['七夕节', '七夕'], festival: '七夕节', graceAfterDays: 0 },
+  { names: ['中秋节', '中秋'], festival: '中秋节', graceAfterDays: 0 },
+  { names: ['重阳节', '重阳'], festival: '重阳节', graceAfterDays: 0 },
+]
+function shanghaiWeekday(nowMs = Date.now()) {
+  const key = shanghaiDateKey(nowMs)
+  const [y, m, d] = key.split('-').map(Number)
+  return new Date(Date.UTC(y, m - 1, d)).getUTCDay()
+}
+function shanghaiTodayLabel(nowMs = Date.now()) {
+  const key = shanghaiDateKey(nowMs)
+  const [y, m, d] = key.split('-').map(Number)
+  const festival = resolveFestival(new Date(Date.UTC(y, m - 1, d, 12)))
+  return { dateKey: key, label: `${y}年${m}月${d}日 ${WEEKDAYS[shanghaiWeekday(nowMs)]}`, festival }
+}
+function checkDateConsistency(text, nowMs = Date.now()) {
+  const raw = stripAiPrefix(String(text || '')).trim()
+  const none = { blocked: false, reason: '', hit: '', event: '', eventDate: '' }
+  if (!raw) return none
+  // 引号内转述对方原话不查
+  const clean = raw.replace(/[「“"][^」”"]*[」”"]/g, ' ')
+  const todayKey = shanghaiDateKey(nowMs)
+  const todayDay = shanghaiWeekday(nowMs)
+  const snippet = raw.slice(0, 80)
+  // ---- 星期断言 ----
+  const weekdayRe = /(今天|今儿|今日)?\s*(?:是)?\s*(周|星期|礼拜)([一二三四五六日天])/g
+  let m
+  while ((m = weekdayRe.exec(clean)) !== null) {
+    const claimed = WEEKDAY_CHAR_TO_DAY[m[3]]
+    if (claimed === todayDay) continue
+    const before = clean.slice(Math.max(0, m.index - 4), m.index)
+    const after = clean.slice(m.index + m[0].length, m.index + m[0].length + 6)
+    // 指称型豁免：上/下/这/本/每 + 周X；你说/他说转述
+    if (/[上下这本每]$/.test(before) || /(?:你说|他说|她说|说的)$/.test(before)) continue
+    const assertsToday = Boolean(m[1])
+      || /^(?:啦|了|好|快乐|愉快|加油|早|安|顺利|顺顺利利|冲|摸鱼|休息)/.test(after)
+      || (m.index <= 2 && /^(?:呀|啊|，|,|！|!|。|~|～|\s)/.test(after))
+    // 未来/过去指称豁免：周X见/周X那天/周X再说 等（无今天断言时）
+    if (!assertsToday) continue
+    if (/^(?:见|那天|那晚|的时候|再|去|来|晚上见)/.test(after) && !m[1]) continue
+    return {
+      blocked: true, reason: 'weekday_mismatch', hit: m[0].trim(),
+      event: '', eventDate: todayKey, expectedWeekday: WEEKDAYS[todayDay],
+      claimedWeekday: WEEKDAYS[claimed], snippet,
+    }
+  }
+  // 周末断言：周一至周四说「周末快乐/周末啦」为错位（周五 eve 起放行）
+  if (todayDay >= 1 && todayDay <= 4 && /周末(?:快乐|愉快|啦|了|好)/.test(clean)
+    && !/(?:提前|预祝|下个|这个|上个|这|下|上)周末/.test(clean)) {
+    return {
+      blocked: true, reason: 'weekday_mismatch', hit: '周末',
+      event: '', eventDate: todayKey, expectedWeekday: WEEKDAYS[todayDay],
+      claimedWeekday: '周末', snippet,
+    }
+  }
+  // ---- 节日祝贺 ----
+  const year = Number(todayKey.slice(0, 4))
+  const checkFestival = (names, festivalKey, graceAfterDays) => {
+    if (!festivalKey) return null
+    for (const name of names) {
+      const re = new RegExp(`${name}(?:节)?\\s*(?:快乐|安康|愉快|幸福|好)`)
+      const hit = clean.match(re)
+      if (!hit) continue
+      const idx = clean.indexOf(hit[0])
+      const before = clean.slice(Math.max(0, idx - 8), idx)
+      if (/(?:提前|预祝|先祝|先)/.test(before)) continue
+      const diff = dateKeyDiffDays(festivalKey, todayKey)
+      if (diff === null) continue
+      // eve（-1）到 graceAfterDays 内放行，其余（尤其节后）拦截
+      if (diff >= -1 && diff <= graceAfterDays) continue
+      return {
+        blocked: true, reason: 'festival_mismatch', hit: hit[0],
+        event: name, eventDate: festivalKey, expectedWeekday: WEEKDAYS[todayDay], snippet,
+      }
+    }
+    return null
+  }
+  for (const f of FIXED_FESTIVAL_GREETINGS) {
+    // 跨年取最近的节日日期（12 月说元旦快乐 = eve 方向，1 月说圣诞快乐 = 节后）
+    const candidates = [year - 1, year, year + 1].map((y) => `${y}-${f.mmdd}`)
+    const nearest = candidates.sort((a, b) =>
+      Math.abs(dateKeyDiffDays(a, todayKey)) - Math.abs(dateKeyDiffDays(b, todayKey)))[0]
+    const res = checkFestival(f.names, nearest, f.graceAfterDays)
+    if (res) return res
+  }
+  const lunarYear = LUNAR_FESTIVALS[year] || LUNAR_FESTIVALS[year - 1] || null
+  if (lunarYear) {
+    for (const f of LUNAR_FESTIVAL_GREETINGS) {
+      const entry = Object.entries(LUNAR_FESTIVALS[year] || {}).find(([, v]) => v === f.festival)
+        || Object.entries(LUNAR_FESTIVALS[year - 1] || {}).map(([k, v]) => [`${year - 1}-${k}`, v]).find(([, v]) => v === f.festival)
+      if (!entry) continue
+      const festivalKey = entry[0].length === 5 ? `${year}-${entry[0]}` : entry[0]
+      const res = checkFestival(f.names, festivalKey, f.graceAfterDays)
+      if (res) return res
+    }
+  }
+  // 清明（4/4-4/6 窗口，eve 4/3 放行）
+  const qingming = checkFestival(['清明'], `${year}-04-05`, 1)
+  if (qingming && !/清明(?:节)?\s*(?:快乐|安康|愉快|幸福|好)/.test(clean.slice(0, 0))) {
+    const diff = dateKeyDiffDays(`${year}-04-05`, todayKey)
+    if (diff < -2 || diff > 1) return qingming
+  }
+  return none
+}
+
 // ---- v1.3.7 时间错位守卫：带明确日期的旧事件被说成「今天/刚」或当新事祝贺 ----
 // 事件词表：优先复用 topic-warmth 的事件槽位关键词，再补常见一次性事件。
 const STALE_EVENT_KEYWORDS = [
@@ -2039,6 +2176,8 @@ function checkV137TextGuards(text, { messages = [], facts = [], topicLog = [], m
   const nowMs = Number.isFinite(Number(now)) ? Number(now) : Date.now()
   const tod = checkTimeOfDayGreeting(text, nowMs)
   if (tod.blocked) return { ...tod, event: '', eventDate: '', snippet: String(text || '').slice(0, 80) }
+  const dateRes = checkDateConsistency(text, nowMs)
+  if (dateRes.blocked) return dateRes
   const stale = checkStaleEventAsToday(text, { messages, facts, topicLog, memory, now: nowMs })
   if (stale.blocked) return stale
   return { blocked: false, reason: '', hit: '', event: '', eventDate: '' }
@@ -5487,6 +5626,8 @@ class AiService {
       const isV137GuardReason = firstGuardRejection && (
         firstGuardRejection.reason === 'time_of_day_mismatch'
         || firstGuardRejection.reason === 'stale_event_as_today'
+        || firstGuardRejection.reason === 'weekday_mismatch'
+        || firstGuardRejection.reason === 'festival_mismatch'
       )
       const isAnchorGuardReason = firstGuardRejection && (
         firstGuardRejection.reason === 'anchor_repeat_guard'
@@ -5500,7 +5641,7 @@ class AiService {
             {
               role: 'user',
               content: isV137GuardReason
-                ? `【护栏纠偏再生（仅此1次机会）】上一句被拦截：原因=${firstGuardRejection.reason}，命中=「${firstGuardRejection.hit || ''}」${firstGuardRejection.eventDate ? `，该事件实际日期=${firstGuardRejection.eventDate}` : ''}。当前上海时间时段=${greetingPeriod(nowMs)}，问候词必须与时段一致（中午/晚上绝不许说早呀）；旧事件绝不许说成今天/刚发生、绝不许当新事祝贺。请改用6到18字自然口语短句，不带矛盾时间词、不复述旧事件。只输出正文：`
+                ? `【护栏纠偏再生（仅此1次机会）】上一句被拦截：原因=${firstGuardRejection.reason}，命中=「${firstGuardRejection.hit || ''}」${firstGuardRejection.eventDate ? `，该事件实际日期=${firstGuardRejection.eventDate}` : ''}。当前上海时间时段=${greetingPeriod(nowMs)}，问候词必须与时段一致（中午/晚上绝不许说早呀）；旧事件绝不许说成今天/刚发生、绝不许当新事祝贺；今天是${shanghaiTodayLabel(nowMs).label}${shanghaiTodayLabel(nowMs).festival ? `（${shanghaiTodayLabel(nowMs).festival}）` : '（今天不是节日）'}，星期与节日祝贺必须与今天一致，绝不许说错星期、绝不许在非节日当天祝节日快乐。请改用6到18字自然口语短句，不带矛盾时间词、不复述旧事件。只输出正文：`
                 : (isAnchorGuardReason
                 ? `【护栏纠偏再生（仅此1次机会）】上一句被拦截：原因=${firstGuardRejection.reason}${firstGuardRejection.hit ? `，命中已重复/已回答的话题锚点=「${firstGuardRejection.hit}」` : ''}。绝对禁止再提该锚点词，绝对禁止再追问历史对话中已经回答过的问题！请改用6到14字自然口语短句简短接话或收住（不追问、不开新话题、不复述旧事件）。只输出正文：`
                 : (firstGuardRejection.reason === 'think_tag_empty_after_strip'
@@ -5956,7 +6097,7 @@ class AiService {
             period: v137Res.period || '',
           }
           this.storage.addLog?.({
-            type: v137Res.reason === 'stale_event_as_today' ? 'stale_event_guard_blocked' : 'time_of_day_guard_blocked',
+            type: (v137Res.reason === 'weekday_mismatch' || v137Res.reason === 'festival_mismatch') ? 'date_guard_blocked' : (v137Res.reason === 'stale_event_as_today' ? 'stale_event_guard_blocked' : 'time_of_day_guard_blocked'),
             message: `${contact?.name || '联系人'} 的回复触发${v137Res.reason === 'stale_event_as_today' ? '时间错位' : '时段矛盾'}守卫被拦截（${v137Res.hit || ''}）`,
             detail: {
               name: contact?.name || '', channel: 'reply', reason: v137Res.reason, hit: v137Res.hit || '',
@@ -5986,9 +6127,11 @@ class AiService {
           || guardBlock.reason === 'retired_material_guard'
           || guardBlock.reason === 'time_of_day_mismatch'
           || guardBlock.reason === 'stale_event_as_today'
+          || guardBlock.reason === 'weekday_mismatch'
+          || guardBlock.reason === 'festival_mismatch'
         ) {
           // v1.3.7：时段/时间错位再生仍命中走时段感知轮换兜底（绝不带旧事祝贺、绝不带矛盾问候）
-          const fallbackText = (guardBlock.reason === 'time_of_day_mismatch' || guardBlock.reason === 'stale_event_as_today')
+          const fallbackText = (guardBlock.reason === 'time_of_day_mismatch' || guardBlock.reason === 'stale_event_as_today' || guardBlock.reason === 'weekday_mismatch' || guardBlock.reason === 'festival_mismatch')
             ? this.pickRotatingFallback(contact?.name || '', nowMs)
             : pickShortClosingFallback(incoming)
           guardFallbackUsed = true
@@ -6570,7 +6713,7 @@ class AiService {
       })
       if (sparkV137Check.blocked) {
         this.storage.addLog?.({
-          type: sparkV137Check.reason === 'stale_event_as_today' ? 'stale_event_guard_blocked' : 'time_of_day_guard_blocked',
+          type: (sparkV137Check.reason === 'weekday_mismatch' || sparkV137Check.reason === 'festival_mismatch') ? 'date_guard_blocked' : (sparkV137Check.reason === 'stale_event_as_today' ? 'stale_event_guard_blocked' : 'time_of_day_guard_blocked'),
           message: `${contact?.name || '联系人'} 的播报续火花触发时段/时间错位守卫被拦截（${sparkV137Check.hit || ''}）`,
           detail: { name: contact?.name || '', channel: 'spark_broadcast', reason: sparkV137Check.reason, hit: sparkV137Check.hit || '', event: sparkV137Check.event || '', eventDate: sparkV137Check.eventDate || '', rejectedText: String(text).slice(0, 80) },
         })
@@ -6700,7 +6843,7 @@ class AiService {
       })
       if (compV137Check.blocked) {
         this.storage.addLog?.({
-          type: compV137Check.reason === 'stale_event_as_today' ? 'stale_event_guard_blocked' : 'time_of_day_guard_blocked',
+          type: (compV137Check.reason === 'weekday_mismatch' || compV137Check.reason === 'festival_mismatch') ? 'date_guard_blocked' : (compV137Check.reason === 'stale_event_as_today' ? 'stale_event_guard_blocked' : 'time_of_day_guard_blocked'),
           message: `${contact?.name || '联系人'} 的伴聊文案触发时段/时间错位守卫被拦截（${compV137Check.hit || ''}）`,
           detail: { name: contact?.name || '', channel: 'companion', reason: compV137Check.reason, hit: compV137Check.hit || '', event: compV137Check.event || '', eventDate: compV137Check.eventDate || '', rejectedText: String(text).slice(0, 80) },
         })
@@ -7060,8 +7203,8 @@ ${STRATEGY_TEXT}
 3. 只输出 1 条最终口语消息纯文本，不要引号、不要前缀、不要解释、不要括号说明。
 </anti_fabrication>`
 
-    const userPrompt = `联系人：${contact?.name || '对方'}
-命中钩子（${hook?.rule_id || hook?.hookCategory || 'hook'}）：「${hookText}」
+    const proactiveToday = shanghaiTodayLabel(nowMs)
+    const userPrompt = `联系人：${contact?.name || '对方'}\n【今天】${proactiveToday.label}，上海时段=${greetingPeriod(nowMs)}${proactiveToday.festival ? `，今天是${proactiveToday.festival}` : '，今天不是节日'}。星期与节日祝贺必须与今天一致，绝不许说错星期、非节日当天绝不许祝节日快乐。\n命中钩子（${hook?.rule_id || hook?.hookCategory || 'hook'}）：「${hookText}」
 ${hook?.sourceMessage ? `原句上下文：${String(hook.sourceMessage).slice(0, 120)}` : ''}
 
 【可用且已核实的事实（均带原话出处）】
@@ -7125,7 +7268,7 @@ ${topicsText}
       })
       if (!v137ProactiveRes.blocked) break
       this.storage.addLog?.({
-        type: v137ProactiveRes.reason === 'stale_event_as_today' ? 'stale_event_guard_blocked' : 'time_of_day_guard_blocked',
+        type: (v137ProactiveRes.reason === 'weekday_mismatch' || v137ProactiveRes.reason === 'festival_mismatch') ? 'date_guard_blocked' : (v137ProactiveRes.reason === 'stale_event_as_today' ? 'stale_event_guard_blocked' : 'time_of_day_guard_blocked'),
         message: `${contact?.name || '联系人'} 的主动草稿触发时段/时间错位守卫被拦截（${v137ProactiveRes.hit || ''}）`,
         detail: {
           name: contact?.name || '', channel: 'proactive_draft', reason: v137ProactiveRes.reason,
@@ -7135,7 +7278,7 @@ ${topicsText}
         },
       })
       if (proactiveAttempt === 0) {
-        proactiveCorrection = `【护栏纠偏再生（仅此1次机会）】上一稿被拦截：${v137ProactiveRes.reason}「${v137ProactiveRes.hit || ''}」。当前上海时段=${greetingPeriod(nowMs)}，问候词必须与时段一致（中午/晚上绝不许说早呀），旧事件绝不许说成今天/刚发生或当新事祝贺。重写一条草稿，只输出正文。`
+        proactiveCorrection = `【护栏纠偏再生（仅此1次机会）】上一稿被拦截：${v137ProactiveRes.reason}「${v137ProactiveRes.hit || ''}」。今天是${shanghaiTodayLabel(nowMs).label}，当前上海时段=${greetingPeriod(nowMs)}，问候词必须与时段一致（中午/晚上绝不许说早呀），旧事件绝不许说成今天/刚发生或当新事祝贺，星期与节日祝贺必须与今天一致。重写一条草稿，只输出正文。`
         continue
       }
       const fallbackText = this.pickRotatingFallback(contact?.name || '', nowMs)
@@ -7629,9 +7772,8 @@ ${bannedTypesBlock}
       ? `\n${pilotSparkCtx.styleBlock}\n${pilotSparkCtx.emojiBlock}${sparkEmojiSceneBlock ? `\n${sparkEmojiSceneBlock}` : ''}\n${pilotSparkCtx.topicBlock}`
       : (sparkEmojiSceneBlock ? `\n${sparkEmojiSceneBlock}` : '')}`
 
-    const userPrompt = `联系人：${contact?.name || '对方'}
-
-【已核实带出处的事实】
+    const sparkToday = shanghaiTodayLabel(nowMs)
+    const userPrompt = `联系人：${contact?.name || '对方'}\n【今天】${sparkToday.label}，上海时段=${greetingPeriod(nowMs)}${sparkToday.festival ? `，今天是${sparkToday.festival}` : '，今天不是节日'}。星期与节日祝贺必须与今天一致：绝不许说错星期（如今天${WEEKDAYS[shanghaiWeekday(nowMs)]}就绝不许说成其它星期），非节日当天绝不许祝节日快乐。\n\n【已核实带出处的事实】
 ${factsText}
 
 【未完话题（topicLog）】
@@ -7739,7 +7881,7 @@ ${snippetsText}${pilotSparkCtx ? `\n\n${pilotSparkCtx.timelineBlock}` : ''}${rec
     for (let attempt = 1; attempt <= MAX_OPENER_ATTEMPTS; attempt += 1) {
       const attemptUserPrompt = attempt === 1
         ? userPrompt
-        : `${userPrompt}\n\n【重试提示】上一次生成未通过校验（${lastOpenerViolations.join(',')}）：${firstGuardRejection?.hit ? `绝对禁止提及「${firstGuardRejection.hit}」等已退役或重复话题锚点！` : ''}${(firstGuardRejection?.reason === 'time_of_day_mismatch' || firstGuardRejection?.reason === 'stale_event_as_today') ? `当前上海时段=${greetingPeriod(nowMs)}，问候词必须与时段一致（中午/晚上绝不许说早呀），旧事件绝不许说成今天/刚发生或当新事祝贺！` : ''}请严格写成单句短话（全篇<=36字、首句<=24字），禁两段式查户口和书面连接词，禁复读近几日消息或已用锚点，严禁输出思考标签，严禁编造素材池外任何喜好/关系/经历/数字。`
+        : `${userPrompt}\n\n【重试提示】上一次生成未通过校验（${lastOpenerViolations.join(',')}）：${firstGuardRejection?.hit ? `绝对禁止提及「${firstGuardRejection.hit}」等已退役或重复话题锚点！` : ''}${(firstGuardRejection?.reason === 'time_of_day_mismatch' || firstGuardRejection?.reason === 'stale_event_as_today' || firstGuardRejection?.reason === 'weekday_mismatch' || firstGuardRejection?.reason === 'festival_mismatch') ? `今天是${shanghaiTodayLabel(nowMs).label}，当前上海时段=${greetingPeriod(nowMs)}，问候词必须与时段一致（中午/晚上绝不许说早呀），旧事件绝不许说成今天/刚发生或当新事祝贺，星期与节日祝贺必须与今天一致、绝不许说错星期或在非节日当天祝节日快乐！` : ''}请严格写成单句短话（全篇<=36字、首句<=24字），禁两段式查户口和书面连接词，禁复读近几日消息或已用锚点，严禁输出思考标签，严禁编造素材池外任何喜好/关系/经历/数字。`
 
       let winner = null
       let out = null
@@ -7891,7 +8033,7 @@ ${snippetsText}${pilotSparkCtx ? `\n\n${pilotSparkCtx.timelineBlock}` : ''}${rec
       if (v137SparkRes.blocked) {
         lastOpenerViolations = [`${v137SparkRes.reason}:${v137SparkRes.hit || ''}`]
         this.storage.addLog?.({
-          type: v137SparkRes.reason === 'stale_event_as_today' ? 'stale_event_guard_blocked' : 'time_of_day_guard_blocked',
+          type: (v137SparkRes.reason === 'weekday_mismatch' || v137SparkRes.reason === 'festival_mismatch') ? 'date_guard_blocked' : (v137SparkRes.reason === 'stale_event_as_today' ? 'stale_event_guard_blocked' : 'time_of_day_guard_blocked'),
           message: `${contact?.name || '联系人'} 的续火花文案触发${v137SparkRes.reason === 'stale_event_as_today' ? '时间错位' : '时段矛盾'}守卫被拦截（${v137SparkRes.hit || ''}）`,
           detail: {
             name: contact?.name || '', channel: 'spark', reason: v137SparkRes.reason, hit: v137SparkRes.hit || '',
@@ -8325,6 +8467,9 @@ module.exports = {
   checkTimeOfDayGreeting,
   checkStaleEventAsToday,
   checkV137TextGuards,
+  checkDateConsistency,
+  shanghaiWeekday,
+  shanghaiTodayLabel,
   isFreshAnchorAt,
   SPARK_ANCHOR_MAX_AGE_DAYS,
   isGlmModelName,

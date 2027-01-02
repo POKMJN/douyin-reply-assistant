@@ -525,7 +525,7 @@ test('今日播报截断自愈：首轮模型吐出半句时触发重写，写�
       return { choices: [{ message: { content: '测试联系人E早上好！9月20号周日降到20来度还下着小' }, finish_reason: 'length' }] }
     }
     // 重试后完整输出
-    return { choices: [{ message: { content: '测试联系人E早上好！今天周日降到20来度还飘小雨，出门记得带把伞，今天也要照顾好自己呀~' }, finish_reason: 'stop' }] }
+    return { choices: [{ message: { content: '测试联系人E早上好！今天周四降到20来度还飘小雨，出门记得带把伞，今天也要照顾好自己呀~' }, finish_reason: 'stop' }] } // v2.3.6 日期守卫：now=2026-12-31 周四，夹具星期须与之相符
   }
   const ai = new AiService(storage, { transport })
   const result = await ai.draftSparkMessage({ contact, task: {}, weather: '今天20度小雨', retryDelayMs: 1, now: new Date('2026-12-31T08:00:00+08:00').getTime() }) // v1.3.7 时段守卫：晨间文案须在晨间生成
